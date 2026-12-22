@@ -1,9 +1,10 @@
-﻿-- PistolServer v2 (Script) | Место: ServerScriptService
+﻿-- PistolServer v4 (Script) | Место: ServerScriptService
 -- Изменения: попадания в деревья (событие TreeHit), без изменения остальной логики
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local ServerStorage = game:GetService("ServerStorage")
 local Debris = game:GetService("Debris")
+print("[Pistol] серверный скрипт запущен (v4)")
 
 local CONFIG = {
 	Name = "Пистолет",
@@ -216,6 +217,7 @@ local function findTree(inst)
 end
 
 fireRemote.OnServerEvent:Connect(function(plr, tool, aimPos)
+	if DEBUG then print("[Pistol] выстрел получен от " .. plr.Name) end
 	if typeof(tool) ~= "Instance" or typeof(aimPos) ~= "Vector3" then return end
 	local st = states[tool]
 	local char = plr.Character
