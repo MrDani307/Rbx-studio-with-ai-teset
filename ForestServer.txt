@@ -1,4 +1,4 @@
-﻿-- ForestServer v2 (Script) | Место: ServerScriptService
+﻿-- ForestServer v3 (Script) | Место: ServerScriptService
 -- Лес из готовых моделей в ServerStorage > TreeModels (+ необязательно ServerStorage > Undergrowth)
 local ServerStorage = game:GetService("ServerStorage")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -35,7 +35,7 @@ local hitEvent = Instance.new("BindableEvent")
 hitEvent.Name = "TreeHit"
 hitEvent.Parent = ServerStorage
 
-local trees = setmetatable({}, {__mode = "k"})
+local trees = {}
 local buildTerrain, placeDetail
 
 ----------------------------------------------------------------
@@ -494,9 +494,35 @@ end
 ----------------------------------------------------------------
 -- ПОПАДАНИЯ
 ----------------------------------------------------------------
+local function getData(tree)
+	local d = trees[tree]
+	if d then return d end
+	local inFolder = tree.Parent and tree.Parent.Name == "Trees"
+	if not tree:GetAttribute("IsTree") and not inFolder then return nil end
+	local pivot = tree:GetPivot().Position
+	local base = tree:GetAttribute("BasePos") or Vector3.new(pivot.X, tree:GetBoundingBox().Position.Y - tree:GetExtentsSize().Y / 2, pivot.Z)
+	local top = tree:GetAttribute("TopPos") or (base + Vector3.new(0, tree:GetExtentsSize().Y * 0.9, 0))
+	local root, best = nil, 0
+	for _, p in ipairs(tree:GetDescendants()) do
+		if p:IsA("BasePart") and p.CanQuery and p.Name ~= "Hole" and p.Name ~= "HoleChip" then
+			local v = p.Size.X * p.Size.Y * p.Size.Z
+			if v > best then best, root = v, p end
+		end
+	end
+	if not tree:GetAttribute("IsTree") then tree:SetAttribute("IsTree", true) end
+	if tree:GetAttribute("HP") == nil then tree:SetAttribute("HP", CFG.TreeHP) end
+	if tree:GetAttribute("Broken") == nil then tree:SetAttribute("Broken", false) end
+	if not tree:GetAttribute("BasePos") then tree:SetAttribute("BasePos", base) end
+	if not tree:GetAttribute("TopPos") then tree:SetAttribute("TopPos", top) end
+	d = {root = root, base = base, top = top, height = (top - base).Magnitude, holes = 0, falling = false, width = 10}
+	trees[tree] = d
+	warn("[Forest] данные дерева восстановлены для: " .. tree:GetFullName() .. " (проверьте, нет ли в игре двух ForestServer)")
+	return d
+end
+
 local function onTreeHit(tree, part, pos, normal, dir)
-	local data = trees[tree]
-	if not data then warn("[Forest] попадание в модель, которой нет в списке деревьев: " .. tree:GetFullName()) return end
+	local data = getData(tree)
+	if not data then warn("[Forest] попадание в модель, не являющуюся деревом: " .. tree:GetFullName()) return end
 	addHole(tree, data, pos, normal)
 	if tree:GetAttribute("Broken") then
 		fx:FireAllClients("hit", tree, pos, normal, CFG.TreeHP)

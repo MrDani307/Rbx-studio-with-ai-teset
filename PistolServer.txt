@@ -29,7 +29,7 @@ reloadRemote.Name = "Reload"
 reloadRemote.Parent = remotes
 remotes.Parent = ReplicatedStorage
 
-local states = setmetatable({}, {__mode = "k"})
+local states = {}
 local function rgb(r, g, b) return Color3.fromRGB(r, g, b) end
 
 local function playSound(tool, id)
@@ -143,6 +143,7 @@ local function buildPistol()
 	tool:SetAttribute("ReloadTime", CONFIG.ReloadTime)
 
 	states[tool] = {last = 0, id = 0}
+	tool.Destroying:Connect(function() states[tool] = nil end)
 	tool.Unequipped:Connect(function()
 		local st = states[tool]
 		if st then st.id += 1 end
