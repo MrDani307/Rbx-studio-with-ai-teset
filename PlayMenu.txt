@@ -33,13 +33,6 @@ local function stroke(obj, color, thick)
 	return s
 end
 
--- Управление игроком
-local controls
-pcall(function()
-	controls = require(player:WaitForChild("PlayerScripts"):WaitForChild("PlayerModule")):GetControls()
-	controls:Disable()
-end)
-
 -- GUI
 local gui = Instance.new("ScreenGui")
 gui.Name = "PlayMenu"
@@ -62,6 +55,21 @@ grad.Color = ColorSequence.new({
 })
 grad.Rotation = 45
 grad.Parent = bg
+
+print("[PlayMenu] экран создан")
+
+-- Управление игроком (в отдельном потоке, чтобы не блокировать меню)
+local controls
+task.spawn(function()
+	local ps = player:WaitForChild("PlayerScripts", 10)
+	local pm = ps and ps:WaitForChild("PlayerModule", 10)
+	if pm then
+		pcall(function()
+			controls = require(pm):GetControls()
+			controls:Disable()
+		end)
+	end
+end)
 
 -- Плавающие кружки-конфетки
 local candyColors = {
@@ -188,10 +196,10 @@ local menuConn = RunService.RenderStepped:Connect(function()
 end)
 
 -- Камера меню: медленно вращается вокруг точки
--- Хочешь свой вид? Создай в Workspace Part с именем "MenuCamera" (Anchored) - камера встанет туда.
+-- Свой вид: создай в Workspace Part с именем "MenuCamera" (Anchored)
 local focus = Vector3.new(0, 5, 0)
-local spawn = workspace:FindFirstChildWhichIsA("SpawnLocation", true)
-if spawn then focus = spawn.Position + Vector3.new(0, 5, 0) end
+local spawnPart = workspace:FindFirstChildWhichIsA("SpawnLocation", true)
+if spawnPart then focus = spawnPart.Position + Vector3.new(0, 5, 0) end
 
 camera.CameraType = Enum.CameraType.Scriptable
 local camConn = RunService.RenderStepped:Connect(function()
