@@ -1,0 +1,245 @@
+-- PistolClient (LocalScript) | Место: StarterPlayer > StarterPlayerScripts
+local Players = game:GetService("Players")
+local UIS = game:GetService("UserInputService")
+local RunService = game:GetService("RunService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local TweenService = game:GetService("TweenService")
+
+local player = Players.LocalPlayer
+local playerGui = player:WaitForChild("PlayerGui")
+local camera = workspace.CurrentCamera
+
+local remotes = ReplicatedStorage:WaitForChild("PistolRemotes")
+local fireRemote = remotes:WaitForChild("Fire")
+local reloadRemote = remotes:WaitForChild("Reload")
+
+local function rgb(r, g, b) return Color3.fromRGB(r, g, b) end
+local function new(class, props, parent)
+	local o = Instance.new(class)
+	for k, v in pairs(props) do o[k] = v end
+	o.Parent = parent
+	return o
+end
+
+local GOLD = rgb(212, 175, 55)
+
+----------------------------------------------------------------
+-- HUD: патроны + перезарядка
+----------------------------------------------------------------
+local hud = new("ScreenGui", {Name = "PistolHUD", ResetOnSpawn = false, IgnoreGuiInset = true, Enabled = false, DisplayOrder = 50}, playerGui)
+
+local panel = new("Frame", {
+	AnchorPoint = Vector2.new(1, 1), Position = UDim2.new(1, -24, 1, -24),
+	Size = UDim2.fromOffset(230, 96), BackgroundColor3 = rgb(24, 26, 32), BorderSizePixel = 0,
+}, hud)
+new("UICorner", {CornerRadius = UDim.new(0, 18)}, panel)
+new("UIStroke", {Color = GOLD, Thickness = 3}, panel)
+
+new("TextLabel", {
+	Position = UDim2.fromOffset(14, 6), Size = UDim2.fromOffset(120, 22), BackgroundTransparency = 1,
+	Text = "ПИСТОЛЕТ", Font = Enum.Font.GothamBlack, TextSize = 14, TextColor3 = GOLD,
+	TextXAlignment = Enum.TextXAlignment.Left,
+}, panel)
+
+local ammoLabel = new("TextLabel", {
+	Position = UDim2.fromOffset(14, 26), Size = UDim2.fromOffset(202, 44), BackgroundTransparency = 1,
+	Text = "12 / 12", Font = Enum.Font.GothamBlack, TextSize = 40, TextColor3 = rgb(255, 255, 255),
+	TextXAlignment = Enum.TextXAlignment.Left,
+}, panel)
+
+local barTrack = new("Frame", {Position = UDim2.fromOffset(14, 76), Size = UDim2.fromOffset(202, 8), BackgroundColor3 = rgb(50, 53, 62), BorderSizePixel = 0}, panel)
+new("UICorner", {CornerRadius = UDim.new(0, 4)}, barTrack)
+local barFill = new("Frame", {Size = UDim2.fromScale(1, 1), BackgroundColor3 = GOLD, BorderSizePixel = 0}, barTrack)
+new("UICorner", {CornerRadius = UDim.new(0, 4)}, barFill)
+
+----------------------------------------------------------------
+-- ПРИЦЕЛ
+----------------------------------------------------------------
+local cross = new("Frame", {Size = UDim2.fromOffset(2, 2), BackgroundTransparency = 1, AnchorPoint = Vector2.new(0.5, 0.5)}, hud)
+local function bar(w, h)
+	local f = new("Frame", {AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(w, h), BackgroundColor3 = rgb(255, 255, 255), BorderSizePixel = 0}, cross)
+	new("UIStroke", {Color = rgb(0, 0, 0), Thickness = 1}, f)
+	return f
+end
+local LEN = 9
+local barUp, barDown = bar(3, LEN), bar(3, LEN)
+local barLeft, barRight = bar(LEN, 3), bar(LEN, 3)
+local dot = bar(3, 3)
+
+local kick = 0
+
+----------------------------------------------------------------
+-- СОСТОЯНИЕ
+----------------------------------------------------------------
+local equipped = nil
+local conns = {}
+local hooked = setmetatable({}, {__mode = "k"})
+local gripBase = nil
+local lastFire = 0
+local firing = false
+local looping = false
+local iconWas = UIS.MouseIconEnabled
+
+local function getGrip()
+	local char = player.Character
+	return char and char:FindFirstChild("RightGrip", true)
+end
+
+local function animGrip(c1, t, style)
+	local grip = getGrip()
+	if not grip or not gripBase then return end
+	TweenService:Create(grip, TweenInfo.new(t, style or Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {C1 = c1}):Play()
+end
+
+local function recoil()
+	if not gripBase then return end
+	animGrip(gripBase * CFrame.Angles(-math.rad(12), 0, 0) * CFrame.new(0, 0, 0.12), 0.04)
+	task.delay(0.05, function()
+		if equipped and not equipped:GetAttribute("Reloading") then animGrip(gripBase, 0.14) end
+	end)
+	kick = 12
+end
+
+local function getAimPoint()
+	local vp = camera.ViewportSize
+	local pos
+	if UIS.TouchEnabled and not UIS.MouseEnabled then
+		pos = Vector2.new(vp.X / 2, vp.Y / 2)
+	else
+		pos = UIS:GetMouseLocation()
+	end
+	local ray = camera:ViewportPointToRay(pos.X, pos.Y)
+	local params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	params.FilterDescendantsInstances = {player.Character}
+	local r = workspace:Raycast(ray.Origin, ray.Direction * 500, params)
+	return r and r.Position or (ray.Origin + ray.Direction * 500)
+end
+
+local function updateHud()
+	if not equipped then return end
+	local ammo = equipped:GetAttribute("Ammo") or 0
+	local maxAmmo = equipped:GetAttribute("MaxAmmo") or 12
+	local reloading = equipped:GetAttribute("Reloading")
+	if reloading then
+		ammoLabel.Text = "ПЕРЕЗАРЯДКА"
+		ammoLabel.TextSize = 26
+	else
+		ammoLabel.Text = ammo .. " / " .. maxAmmo
+		ammoLabel.TextSize = 40
+		ammoLabel.TextColor3 = ammo <= 3 and rgb(255, 90, 80) or rgb(255, 255, 255)
+	end
+end
+
+local function shoot(tool)
+	if tool:GetAttribute("Reloading") then return end
+	local delay = tool:GetAttribute("FireDelay") or 0.18
+	if os.clock() - lastFire < delay then return end
+	if (tool:GetAttribute("Ammo") or 0) <= 0 then
+		reloadRemote:FireServer(tool)
+		return
+	end
+	lastFire = os.clock()
+	fireRemote:FireServer(tool, getAimPoint())
+	recoil()
+end
+
+local function fireLoop(tool)
+	if looping then return end
+	looping = true
+	while firing and equipped == tool do
+		shoot(tool)
+		task.wait(tool:GetAttribute("FireDelay") or 0.18)
+	end
+	looping = false
+end
+
+local function onReloadingChanged()
+	if not equipped or not gripBase then return end
+	if equipped:GetAttribute("Reloading") then
+		local t = equipped:GetAttribute("ReloadTime") or 1.5
+		animGrip(gripBase * CFrame.Angles(math.rad(45), 0, math.rad(12)), 0.2)
+		barFill.Size = UDim2.fromScale(0, 1)
+		TweenService:Create(barFill, TweenInfo.new(t, Enum.EasingStyle.Linear), {Size = UDim2.fromScale(1, 1)}):Play()
+	else
+		animGrip(gripBase, 0.2, Enum.EasingStyle.Back)
+		barFill.Size = UDim2.fromScale(1, 1)
+	end
+	updateHud()
+end
+
+local function onEquip(tool)
+	equipped = tool
+	hud.Enabled = true
+	iconWas = UIS.MouseIconEnabled
+	if not UIS.TouchEnabled or UIS.MouseEnabled then UIS.MouseIconEnabled = false end
+	cross.Visible = not (UIS.TouchEnabled and not UIS.MouseEnabled) or true
+
+	if not hooked[tool] then
+		hooked[tool] = true
+		tool.Activated:Connect(function()
+			firing = true
+			if equipped == tool then task.spawn(fireLoop, tool) end
+		end)
+		tool.Deactivated:Connect(function() firing = false end)
+	end
+
+	conns[#conns + 1] = tool:GetAttributeChangedSignal("Ammo"):Connect(updateHud)
+	conns[#conns + 1] = tool:GetAttributeChangedSignal("Reloading"):Connect(onReloadingChanged)
+	updateHud()
+
+	task.delay(0.15, function()
+		local grip = getGrip()
+		if grip and equipped == tool then gripBase = grip.C1 end
+	end)
+end
+
+local function onUnequip(tool)
+	if equipped ~= tool then return end
+	for _, c in ipairs(conns) do c:Disconnect() end
+	table.clear(conns)
+	equipped = nil
+	firing = false
+	gripBase = nil
+	hud.Enabled = false
+	UIS.MouseIconEnabled = iconWas
+end
+
+local function watchChar(char)
+	for _, c in ipairs(char:GetChildren()) do
+		if c:IsA("Tool") and c:GetAttribute("IsPistol") then onEquip(c) end
+	end
+	char.ChildAdded:Connect(function(c)
+		if c:IsA("Tool") and c:GetAttribute("IsPistol") then onEquip(c) end
+	end)
+	char.ChildRemoved:Connect(function(c)
+		if c:IsA("Tool") then onUnequip(c) end
+	end)
+end
+
+if player.Character then watchChar(player.Character) end
+player.CharacterAdded:Connect(watchChar)
+
+UIS.InputBegan:Connect(function(input, processed)
+	if processed then return end
+	if input.KeyCode == Enum.KeyCode.R and equipped then
+		reloadRemote:FireServer(equipped)
+	end
+end)
+
+RunService.RenderStepped:Connect(function(dt)
+	if not equipped then return end
+	local vp = camera.ViewportSize
+	if UIS.TouchEnabled and not UIS.MouseEnabled then
+		cross.Position = UDim2.fromOffset(vp.X / 2, vp.Y / 2)
+	else
+		local m = UIS:GetMouseLocation()
+		cross.Position = UDim2.fromOffset(m.X, m.Y)
+	end
+	kick = kick + (0 - kick) * math.min(1, dt * 12)
+	local d = 6 + kick + LEN / 2
+	barUp.Position = UDim2.fromOffset(0, -d)
+	barDown.Position = UDim2.fromOffset(0, d)
+	barLeft.Position = UDim2.fromOffset(-d, 0)
+	barRight.Position = UDim2.fromOffset(d, 0)
+end)
