@@ -351,34 +351,65 @@ local CYL, BLOCK, WOOD = Enum.PartType.Cylinder, Enum.PartType.Block, Enum.Mater
 local function addHole(tree, data, pos, normal)
 	if data.falling or data.holes >= 40 then return end
 	data.holes += 1
+	local stage = math.clamp(data.holes, 1, CFG.TreeHP)
 	local folder = tree:FindFirstChild("Holes")
 	if not folder then
 		folder = Instance.new("Folder")
 		folder.Name = "Holes"
 		folder.Parent = tree
 	end
-	local d = rn(0.16, 0.26)
-	mkPart(folder, "Hole", CYL, Vector3.new(0.05, d, d),
-		CFrame.lookAt(pos + normal * 0.012, pos + normal) * CFrame.Angles(0, math.rad(90), 0),
+
+	-- каждая новая пуля расширяет соседние раны
+	for _, c in ipairs(folder:GetChildren()) do
+		if (c.Name == "Hole" or c.Name == "WoodRing") and (c.Position - pos).Magnitude < 1.8 then
+			c.Size = Vector3.new(c.Size.X, c.Size.Y * 1.1, c.Size.Z * 1.1)
+		end
+	end
+
+	local d = 0.18 + 0.05 * stage + rn(-0.03, 0.03)
+	local ringCF = CFrame.lookAt(pos + normal * 0.008, pos + normal) * CFrame.Angles(0, math.rad(90), 0)
+	-- светлое дерево под содранной корой
+	mkPart(folder, "WoodRing", CYL, Vector3.new(0.03, d * 1.9, d * 1.9), ringCF,
+		rgb(190, 150, 104), WOOD, {CastShadow = false})
+	-- сама дыра
+	mkPart(folder, "Hole", CYL, Vector3.new(0.06, d, d), ringCF + normal * 0.012,
 		rgb(14, 9, 7), Enum.Material.Slate, {CastShadow = false})
+
 	local right = normal:Cross(Vector3.yAxis)
 	if right.Magnitude < 0.1 then right = Vector3.xAxis end
 	right = right.Unit
 	local up = right:Cross(normal).Unit
-	for k = 1, 3 do
+
+	-- щепки по краям, с каждой пулей их больше и они длиннее
+	for k = 1, 3 + math.floor(stage / 3) do
 		local a = rn(0, 6.283)
-		local p = pos + (right * math.cos(a) + up * math.sin(a)) * d * rn(0.55, 0.9) + normal * 0.02
-		local b = rn(0, 6.283)
-		local tangent = right * math.cos(b) + up * math.sin(b)
-		mkPart(folder, "HoleChip", BLOCK, Vector3.new(rn(0.02, 0.04), rn(0.03, 0.05), rn(0.09, 0.2)),
+		local p = pos + (right * math.cos(a) + up * math.sin(a)) * d * rn(0.7, 1.2) + normal * 0.02
+		local b2 = rn(0, 6.283)
+		local tangent = right * math.cos(b2) + up * math.sin(b2)
+		mkPart(folder, "HoleChip", BLOCK, Vector3.new(rn(0.02, 0.04), rn(0.03, 0.05), rn(0.1, 0.2) + 0.015 * stage),
 			CFrame.lookAt(p, p + tangent, normal), rgb(176, 138, 96), WOOD, {CastShadow = false})
+	end
+
+	-- трещины вдоль ствола, растут вверх и вниз от раны
+	if stage >= 5 then
+		local vdir = Vector3.yAxis - normal * normal.Y
+		if vdir.Magnitude > 0.1 then
+			vdir = vdir.Unit
+			for k = 1, 1 + math.floor(stage / 5) do
+				local len = rn(0.3, 0.5) + 0.06 * stage
+				local sign = (k % 2 == 0) and -1 or 1
+				local c = pos + vdir * sign * (len / 2 + d / 2) + right * rn(-0.1, 0.1) + normal * 0.015
+				mkPart(folder, "Crack", BLOCK, Vector3.new(0.025, 0.02, len),
+					CFrame.lookAt(c, c + vdir, normal), rgb(20, 14, 10), Enum.Material.Slate, {CastShadow = false})
+			end
+		end
 	end
 end
 
 ----------------------------------------------------------------
 -- ПАДЕНИЕ ДЕРЕВА
 ----------------------------------------------------------------
-local function breakTree(tree, dir)
+local function breakTree(tree, dir, hitPos)
 	local data = trees[tree]
 	if not data or not data.root then return end
 	data.falling = true
@@ -392,7 +423,7 @@ local function breakTree(tree, dir)
 	fall = fall.Unit
 	local base, root = data.base, data.root
 
-	fx:FireAllClients("break", tree, base + Vector3.new(0, 1.5, 0), fall)
+	fx:FireAllClients("break", tree, hitPos or (base + Vector3.new(0, 1.5, 0)), fall)
 	task.wait(0.5)
 	if not tree.Parent then return end
 
@@ -401,21 +432,16 @@ local function breakTree(tree, dir)
 		if d:IsA("BasePart") then table.insert(parts, d) end
 	end
 
-	-- Пень
-	local r = math.clamp(math.min(root.Size.X, root.Size.Y, root.Size.Z) * 0.45, 0.8, 3)
-	mkPart(stumps, "Stump", CYL, Vector3.new(2.4, r * 2, r * 2),
-		CFrame.new(base + Vector3.new(0, 1.1, 0)) * CFrame.Angles(0, 0, math.rad(90)),
-		rgb(88, 68, 50), WOOD, {CanQuery = true})
-	mkPart(stumps, "StumpCap", CYL, Vector3.new(0.12, r * 1.85, r * 1.85),
-		CFrame.new(base + Vector3.new(0, 2.32, 0)) * CFrame.Angles(0, 0, math.rad(90)),
-		rgb(206, 172, 128), WOOD, {CanQuery = true})
-	for i = 1, 7 do
-		local a = i / 7 * 6.283 + rn(-0.3, 0.3)
-		local off = Vector3.new(math.cos(a), 0, math.sin(a)) * r * rn(0.4, 0.8)
-		local h = rn(0.4, 1.8)
-		mkPart(stumps, "Splinter", BLOCK, Vector3.new(rn(0.18, 0.4), h, rn(0.18, 0.4)),
-			CFrame.new(base + Vector3.new(0, 2.3 + h / 2, 0) + off) * CFrame.Angles(rn(-0.25, 0.25), a, rn(-0.25, 0.25)),
-			rgb(190, 150, 104), WOOD, {CanQuery = true})
+	-- Вывороченная земля и обломки корней вместо пня
+	local tw = math.clamp(math.min(root.Size.X, root.Size.Y, root.Size.Z), 1.2, 6)
+	mkPart(stumps, "RootMound", Enum.PartType.Ball, Vector3.new(tw * 1.8, 0.7, tw * 1.8),
+		CFrame.new(base + Vector3.new(0, 0.05, 0)), rgb(84, 66, 48), Enum.Material.Ground)
+	for i = 1, 8 do
+		local a = i / 8 * 6.283 + rn(-0.3, 0.3)
+		local out = Vector3.new(math.cos(a), 0, math.sin(a))
+		local p = base + out * tw * rn(0.7, 1.3) + Vector3.new(0, 0.15, 0)
+		mkPart(stumps, "RootChip", BLOCK, Vector3.new(rn(0.15, 0.35), rn(0.12, 0.25), rn(0.6, 1.5)),
+			CFrame.lookAt(p, p + out + Vector3.new(0, rn(-0.2, 0.4), 0)), rgb(120, 90, 62), WOOD)
 	end
 
 	local pivotPart = mkPart(stumps, "FallPivot", BLOCK, Vector3.one, CFrame.new(base + Vector3.new(0, 0.3, 0)),
@@ -521,8 +547,24 @@ local function getData(tree)
 end
 
 local function onTreeHit(tree, part, pos, normal, dir)
-	local data = getData(tree)
-	if not data then warn("[Forest] попадание в модель, не являющуюся деревом: " .. tree:GetFullName()) return end
+	local data = trees[tree]
+	if not data then
+		local base, top = tree:GetAttribute("BasePos"), tree:GetAttribute("TopPos")
+		if tree:GetAttribute("IsTree") and base and top then
+			local root, best = nil, 0
+			for _, d in ipairs(tree:GetDescendants()) do
+				if d:IsA("BasePart") and d.CanQuery and d.Name ~= "Hole" and d.Name ~= "HoleChip" then
+					local v = d.Size.X * d.Size.Y * d.Size.Z
+					if v > best then best, root = v, d end
+				end
+			end
+			data = {root = root, base = base, top = top, height = top.Y - base.Y, holes = 0, falling = false, width = 8}
+			trees[tree] = data
+		else
+			warn("[Forest] это не дерево леса (нет метки IsTree): " .. tree:GetFullName())
+			return
+		end
+	end
 	addHole(tree, data, pos, normal)
 	if tree:GetAttribute("Broken") then
 		fx:FireAllClients("hit", tree, pos, normal, CFG.TreeHP)
@@ -532,7 +574,7 @@ local function onTreeHit(tree, part, pos, normal, dir)
 	tree:SetAttribute("HP", hp)
 	fx:FireAllClients("hit", tree, pos, normal, CFG.TreeHP - hp)
 	print(("[Forest] попадание в дерево, осталось HP: %d"):format(hp))
-	if hp <= 0 then task.spawn(breakTree, tree, dir) end
+	if hp <= 0 then task.spawn(breakTree, tree, dir, pos) end
 end
 
 hitEvent.Event:Connect(function(...)

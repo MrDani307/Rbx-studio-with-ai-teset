@@ -172,7 +172,7 @@ local function restore(tree, s)
 	sway[tree] = nil
 end
 
-local function addSway(tree, hitDir)
+local function addSway(tree, hitDir, stage)
 	local base = tree:GetAttribute("BasePos")
 	if not base then return end
 	local axis = hitDir:Cross(Vector3.yAxis)
@@ -180,10 +180,10 @@ local function addSway(tree, hitDir)
 	axis = axis.Unit
 	local s = sway[tree]
 	if not s then
-		sway[tree] = {orig = tree:GetPivot(), base = base, t0 = os.clock(), amp = math.rad(0.35), axis = axis}
+		sway[tree] = {orig = tree:GetPivot(), base = base, t0 = os.clock(), amp = math.rad(0.22 + 0.045 * stage), axis = axis}
 	else
 		s.t0 = os.clock()
-		s.amp = math.min(math.rad(0.9), s.amp * 0.5 + math.rad(0.3))
+		s.amp = math.rad(0.22 + 0.045 * stage)
 		s.axis = axis
 	end
 end
@@ -208,15 +208,16 @@ fxRemote.OnClientEvent:Connect(function(kind, tree, pos, a, b)
 	local bark = tree:GetAttribute("BarkColor") or rgb(90, 70, 50)
 	if kind == "hit" then
 		local normal = a
-		chips(pos, normal, 5, bark, 6, 14)
-		puff(pos + normal * 0.1, 0.6, 3)
-		addSway(tree, Vector3.new(-normal.X, 0, -normal.Z))
-		leafBurst(tree, 2 + math.floor((b or 0) / 4))
+		local stage = math.clamp(b or 1, 1, 18)
+		chips(pos, normal, 4 + math.floor(stage / 2), bark, 6, 14)
+		puff(pos + normal * 0.1, 0.5 + stage * 0.05, 2 + math.floor(stage / 3))
+		addSway(tree, Vector3.new(-normal.X, 0, -normal.Z), stage)
+		leafBurst(tree, 2 + math.floor(stage / 3))
 		playAt(SOUNDS.Hit, pos, 0.8)
 	elseif kind == "break" then
-		chips(pos, Vector3.yAxis, 16, bark, 6, 16)
-		puff(pos, 1.5, 8)
-		leafBurst(tree, 14)
+		chips(pos, (a * 0.6 + Vector3.yAxis).Unit, 28, bark, 6, 18)
+		puff(pos, 2, 12)
+		leafBurst(tree, 20)
 		shake(pos, 0.004)
 		playAt(SOUNDS.Crack, pos, 1)
 	elseif kind == "snap" then
