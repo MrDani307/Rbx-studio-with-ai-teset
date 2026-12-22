@@ -203,10 +203,14 @@ local function impactFx(pos, normal, isBody)
 	Debris:AddItem(p, 1)
 end
 
+local DEBUG = true
+
 local function findTree(inst)
 	while inst and inst ~= workspace do
 		if inst:GetAttribute("IsTree") then return inst end
-		inst = inst.Parent
+		local par = inst.Parent
+		if par and par.Name == "Trees" and par.Parent and par.Parent.Name == "Forest" then return inst end
+		inst = par
 	end
 	return nil
 end
@@ -250,6 +254,7 @@ fireRemote.OnServerEvent:Connect(function(plr, tool, aimPos)
 
 	if result then
 		local treeModel = findTree(result.Instance)
+		if DEBUG then print("[Pistol] луч попал в: " .. result.Instance:GetFullName() .. " | дерево: " .. tostring(treeModel ~= nil)) end
 		local model = result.Instance:FindFirstAncestorOfClass("Model")
 		local targetHum = model and model:FindFirstChildOfClass("Humanoid")
 		if treeModel then
@@ -265,6 +270,7 @@ fireRemote.OnServerEvent:Connect(function(plr, tool, aimPos)
 		end
 	end
 
+	if DEBUG and not result then print("[Pistol] луч ни во что не попал") end
 	if ammo - 1 <= 0 then startReload(tool) end
 end)
 

@@ -187,6 +187,15 @@ local function groundAt(x, z)
 	return r.Position
 end
 
+local function lowGround(x, z, fr, y0)
+	local gy = y0
+	for _, o in ipairs({{fr, 0}, {-fr, 0}, {0, fr}, {0, -fr}}) do
+		local g = groundAt(x + o[1], z + o[2])
+		if g and g.Y < gy then gy = g.Y end
+	end
+	return gy
+end
+
 local spawns = {Vector2.zero}
 for _, d in ipairs(workspace:GetDescendants()) do
 	if d:IsA("SpawnLocation") then table.insert(spawns, Vector2.new(d.Position.X, d.Position.Z)) end
@@ -294,10 +303,11 @@ local function plantTree(tpl, x, z, groundY)
 	m:ScaleTo(s)
 	m:PivotTo(m:GetPivot() * CFrame.Angles(rn(-0.03, 0.03), rn(0, 6.283), rn(-0.03, 0.03)))
 	local cf, size = m:GetBoundingBox()
-	local delta = Vector3.new(x - cf.Position.X, (groundY - 0.25) - (cf.Position.Y - size.Y / 2), z - cf.Position.Z)
+	local gy = lowGround(x, z, math.clamp(math.min(size.X, size.Z) * 0.25, 1, 4), groundY)
+	local delta = Vector3.new(x - cf.Position.X, (gy - 0.35) - (cf.Position.Y - size.Y / 2), z - cf.Position.Z)
 	m:PivotTo(m:GetPivot() + delta)
 
-	local base = Vector3.new(x, groundY, z)
+	local base = Vector3.new(x, gy, z)
 	m.Name = "Tree"
 	m:SetAttribute("IsTree", true)
 	m:SetAttribute("HP", CFG.TreeHP)
@@ -484,9 +494,9 @@ end
 ----------------------------------------------------------------
 -- ПОПАДАНИЯ
 ----------------------------------------------------------------
-hitEvent.Event:Connect(function(tree, part, pos, normal, dir)
+local function onTreeHit(tree, part, pos, normal, dir)
 	local data = trees[tree]
-	if not data then return end
+	if not data then warn("[Forest] попадание в модель, которой нет в списке деревьев: " .. tree:GetFullName()) return end
 	addHole(tree, data, pos, normal)
 	if tree:GetAttribute("Broken") then
 		fx:FireAllClients("hit", tree, pos, normal, CFG.TreeHP)
@@ -495,7 +505,13 @@ hitEvent.Event:Connect(function(tree, part, pos, normal, dir)
 	local hp = tree:GetAttribute("HP") - 1
 	tree:SetAttribute("HP", hp)
 	fx:FireAllClients("hit", tree, pos, normal, CFG.TreeHP - hp)
+	print(("[Forest] попадание в дерево, осталось HP: %d"):format(hp))
 	if hp <= 0 then task.spawn(breakTree, tree, dir) end
+end
+
+hitEvent.Event:Connect(function(...)
+	local ok, err = pcall(onTreeHit, ...)
+	if not ok then warn("[Forest] ошибка обработки попадания: " .. tostring(err)) end
 end)
 
 ----------------------------------------------------------------
@@ -566,10 +582,15 @@ local function shade(c, amt)
 	return Color3.new(math.clamp(c.R + d, 0, 1), math.clamp(c.G + d, 0, 1), math.clamp(c.B + d, 0, 1))
 end
 
+local function snap(v)
+	local g = groundAt(v.X, v.Z)
+	return g and Vector3.new(v.X, g.Y, v.Z) or v
+end
+
 local function mushrooms(pos)
 	local red = rn(0, 1) < 0.6
 	for i = 1, rng:NextInteger(1, 4) do
-		local p = pos + jitter(1.2)
+		local p = snap(pos + jitter(1.2))
 		local s = rn(0.5, 1.2)
 		local stemH = 0.55 * s
 		mkPart(details, "Stem", CYL, Vector3.new(stemH, 0.14 * s, 0.14 * s), flatCF(p + Vector3.new(0, stemH / 2, 0)), rgb(232, 224, 205), SMOOTH, {CastShadow = false})
@@ -591,7 +612,7 @@ local FLOWERS = {rgb(250, 220, 60), rgb(245, 245, 245), rgb(170, 90, 200), rgb(2
 local function flowers(pos)
 	local color = FLOWERS[rng:NextInteger(1, #FLOWERS)]
 	for i = 1, rng:NextInteger(3, 7) do
-		local p = pos + jitter(1.6)
+		local p = snap(pos + jitter(1.6))
 		local h = rn(0.6, 1.0)
 		mkPart(details, "Stem", CYL, Vector3.new(h, 0.04, 0.04), flatCF(p + Vector3.new(0, h / 2, 0)), rgb(60, 110, 50), SMOOTH, {CastShadow = false})
 		mkPart(details, "Bloom", BALL, Vector3.new(0.22, 0.14, 0.22), CFrame.new(p + Vector3.new(0, h, 0)), color, SMOOTH, {CastShadow = false})
@@ -601,7 +622,7 @@ end
 local LITTER = {rgb(170, 95, 40), rgb(140, 110, 45), rgb(100, 70, 40), rgb(190, 150, 50), rgb(120, 60, 30)}
 local function litter(pos)
 	for i = 1, rng:NextInteger(6, 11) do
-		local p = pos + jitter(1.8)
+		local p = snap(pos + jitter(1.8))
 		local w = rn(0.5, 1.3)
 		mkPart(details, "Litter", CYL, Vector3.new(0.04, w, w * rn(0.6, 1)),
 			CFrame.new(p + Vector3.new(0, 0.04, 0)) * CFrame.Angles(0, rn(0, 6.283), math.rad(90)),
@@ -610,7 +631,7 @@ local function litter(pos)
 end
 
 local function moss(pos)
-	local d = rn(2, 5)
+	local d = rn(1.5, 3.2)
 	mkPart(details, "Moss", CYL, Vector3.new(0.05, d, d * rn(0.7, 1)),
 		CFrame.new(pos + Vector3.new(0, 0.05, 0)) * CFrame.Angles(0, rn(0, 6.283), math.rad(90)),
 		shade(rgb(62, 102, 44), 0.03), Enum.Material.Grass, {CastShadow = false})
@@ -620,7 +641,7 @@ local function pebbles(pos)
 	for i = 1, rng:NextInteger(2, 5) do
 		local d = rn(0.3, 0.7)
 		mkPart(details, "Pebble", BALL, Vector3.new(d, d * 0.6, d),
-			CFrame.new(pos + jitter(1) + Vector3.new(0, d * 0.2, 0)) * CFrame.Angles(0, rn(0, 6.283), 0),
+			CFrame.new(snap(pos + jitter(1)) + Vector3.new(0, d * 0.2, 0)) * CFrame.Angles(0, rn(0, 6.283), 0),
 			shade(rgb(112, 108, 100), 0.05), SLATE, {CastShadow = false})
 	end
 end
@@ -638,7 +659,7 @@ end
 local function rockCluster(pos)
 	for i = 1, rng:NextInteger(2, 4) do
 		mkPart(details, "Rock", BLOCK, Vector3.new(rn(0.8, 2.6), rn(0.6, 1.6), rn(0.8, 2.6)),
-			CFrame.new(pos + jitter(1.8) + Vector3.new(0, 0.2, 0)) * CFrame.Angles(rn(-0.3, 0.3), rn(0, 6.283), rn(-0.3, 0.3)),
+			CFrame.new(snap(pos + jitter(1.8)) + Vector3.new(0, 0.15, 0)) * CFrame.Angles(rn(-0.3, 0.3), rn(0, 6.283), rn(-0.3, 0.3)),
 			shade(rgb(110, 108, 102), 0.05), SLATE, {CanCollide = true, CanQuery = true})
 	end
 	if rn(0, 1) < 0.6 then moss(pos) end
@@ -648,9 +669,14 @@ local function fallenLog(pos)
 	local r = rn(0.4, 0.8)
 	local len = rn(6, 12)
 	local yaw = rn(0, 6.283)
-	local cf = CFrame.new(pos + Vector3.new(0, r * 0.6, 0)) * CFrame.Angles(0, yaw, 0)
-	mkPart(details, "Log", CYL, Vector3.new(len, r * 2, r * 2), cf, shade(rgb(70, 54, 42), 0.03), WOOD, {CanCollide = true, CanQuery = true})
-	mkPart(details, "LogMoss", BALL, Vector3.new(len * 0.45, r * 0.7, r * 1.6), cf * CFrame.new(rn(-1, 1), r * 0.8, 0), rgb(62, 102, 44), Enum.Material.Grass, {CastShadow = false})
+	local dir = Vector3.new(math.cos(yaw), 0, math.sin(yaw))
+	local a, b = snap(pos - dir * len / 2), snap(pos + dir * len / 2)
+	a += Vector3.new(0, r * 0.5, 0)
+	b += Vector3.new(0, r * 0.5, 0)
+	if (b - a).Magnitude < 1 then return end
+	local cf = CFrame.lookAt((a + b) / 2, b) * CFrame.Angles(0, math.rad(90), 0)
+	mkPart(details, "Log", CYL, Vector3.new((b - a).Magnitude, r * 2, r * 2), cf, shade(rgb(70, 54, 42), 0.03), WOOD, {CanCollide = true, CanQuery = true})
+	mkPart(details, "LogMoss", BALL, Vector3.new(len * 0.4, r * 0.7, r * 1.6), cf * CFrame.new(rn(-1, 1), r * 0.8, 0), rgb(62, 102, 44), Enum.Material.Grass, {CastShadow = false})
 end
 
 local KINDS = {
@@ -714,7 +740,8 @@ task.spawn(function()
 					m:ScaleTo(rn(0.85, 1.3))
 					m:PivotTo(m:GetPivot() * CFrame.Angles(0, rn(0, 6.283), 0))
 					local cf, size = m:GetBoundingBox()
-					m:PivotTo(m:GetPivot() + Vector3.new(x - cf.Position.X, (pos.Y - 0.1) - (cf.Position.Y - size.Y / 2), z - cf.Position.Z))
+					local gy = lowGround(x, z, math.clamp(math.min(size.X, size.Z) * 0.3, 0.5, 3), pos.Y)
+					m:PivotTo(m:GetPivot() + Vector3.new(x - cf.Position.X, (gy - 0.25) - (cf.Position.Y - size.Y / 2), z - cf.Position.Z))
 					m.Parent = under
 					made += 1
 					if made % 8 == 0 then task.wait() end
