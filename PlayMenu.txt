@@ -1,64 +1,36 @@
--- PlayMenu (LocalScript)
--- Куда вставить: StarterPlayer > StarterPlayerScripts > LocalScript (назови PlayMenu)
+-- PlayMenu v2 (LocalScript)
+-- Место: StarterPlayer > StarterPlayerScripts > LocalScript
 local Players = game:GetService("Players")
 local TweenService = game:GetService("TweenService")
 local RunService = game:GetService("RunService")
 
 local TITLE = "МОЯ ИГРА"
+local SUBTITLE = "Приключение начинается!"
 local PLAY_TEXT = "ИГРАТЬ!"
 
 local player = Players.LocalPlayer
 local playerGui = player:WaitForChild("PlayerGui")
 local camera = workspace.CurrentCamera
 
+local function new(class, props, parent)
+	local o = Instance.new(class)
+	for k, v in pairs(props) do o[k] = v end
+	o.Parent = parent
+	return o
+end
 local function tween(obj, t, props, style, dir)
 	local tw = TweenService:Create(obj, TweenInfo.new(t, style or Enum.EasingStyle.Quad, dir or Enum.EasingDirection.Out), props)
 	tw:Play()
 	return tw
 end
-
-local function round(obj, r)
-	local c = Instance.new("UICorner")
-	c.CornerRadius = UDim.new(r, 0)
-	c.Parent = obj
-	return c
+local function corner(o, px) return new("UICorner", {CornerRadius = UDim.new(0, px)}, o) end
+local function stroke(o, color, th) return new("UIStroke", {Color = color, Thickness = th, LineJoinMode = Enum.LineJoinMode.Round}, o) end
+local function grad(o, c1, c2, rot)
+	return new("UIGradient", {Color = ColorSequence.new(c1, c2), Rotation = rot or 90}, o)
 end
+local function rgb(r, g, b) return Color3.fromRGB(r, g, b) end
 
-local function stroke(obj, color, thick)
-	local s = Instance.new("UIStroke")
-	s.Color = color
-	s.Thickness = thick
-	s.LineJoinMode = Enum.LineJoinMode.Round
-	s.Parent = obj
-	return s
-end
-
--- GUI
-local gui = Instance.new("ScreenGui")
-gui.Name = "PlayMenu"
-gui.ResetOnSpawn = false
-gui.IgnoreGuiInset = true
-gui.DisplayOrder = 100
-gui.Parent = playerGui
-
-local bg = Instance.new("Frame")
-bg.Size = UDim2.fromScale(1, 1)
-bg.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-bg.BorderSizePixel = 0
-bg.Parent = gui
-
-local grad = Instance.new("UIGradient")
-grad.Color = ColorSequence.new({
-	ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 154, 213)),
-	ColorSequenceKeypoint.new(0.5, Color3.fromRGB(255, 240, 150)),
-	ColorSequenceKeypoint.new(1, Color3.fromRGB(150, 255, 220)),
-})
-grad.Rotation = 45
-grad.Parent = bg
-
-print("[PlayMenu] экран создан")
-
--- Управление игроком (в отдельном потоке, чтобы не блокировать меню)
+-- Отключаем управление (в отдельном потоке, чтобы не блокировать меню)
 local controls
 task.spawn(function()
 	local ps = player:WaitForChild("PlayerScripts", 10)
@@ -71,132 +43,159 @@ task.spawn(function()
 	end
 end)
 
--- Плавающие кружки-конфетки
-local candyColors = {
-	Color3.fromRGB(255, 255, 255), Color3.fromRGB(255, 120, 190),
-	Color3.fromRGB(120, 235, 200), Color3.fromRGB(255, 225, 90),
-}
-local rng = Random.new()
-local bubbles = {}
-for i = 1, 18 do
-	local size = rng:NextInteger(30, 110)
-	local b = Instance.new("Frame")
-	b.Size = UDim2.fromOffset(size, size)
-	b.Position = UDim2.fromScale(rng:NextNumber(), rng:NextNumber())
-	b.AnchorPoint = Vector2.new(0.5, 0.5)
-	b.BackgroundColor3 = candyColors[rng:NextInteger(1, #candyColors)]
-	b.BackgroundTransparency = 0.45
-	b.BorderSizePixel = 0
-	b.ZIndex = 1
-	b.Parent = bg
-	round(b, 0.5)
-	stroke(b, Color3.fromRGB(255, 255, 255), 3)
-	table.insert(bubbles, {obj = b, speed = rng:NextNumber(0.02, 0.06), phase = rng:NextNumber(0, 6.28), x = b.Position.X.Scale})
+----------------------------------------------------------------
+-- ФОН
+----------------------------------------------------------------
+local gui = new("ScreenGui", {Name = "PlayMenu", ResetOnSpawn = false, IgnoreGuiInset = true, DisplayOrder = 100}, playerGui)
+
+local bg = new("Frame", {Size = UDim2.fromScale(1, 1), BackgroundColor3 = rgb(255, 255, 255), BorderSizePixel = 0, ClipsDescendants = true}, gui)
+grad(bg, rgb(70, 170, 255), rgb(190, 235, 255), 90)
+
+-- Лучи (вращающиеся полосы)
+local rays = new("Frame", {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.55), Size = UDim2.fromOffset(10, 10), BackgroundTransparency = 1}, bg)
+for i = 0, 5 do
+	new("Frame", {
+		AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
+		Size = UDim2.fromOffset(3200, 150), Rotation = i * 30,
+		BackgroundColor3 = rgb(255, 255, 255), BackgroundTransparency = 0.86, BorderSizePixel = 0,
+	}, rays)
 end
 
--- Заголовок
-local title = Instance.new("TextLabel")
-title.AnchorPoint = Vector2.new(0.5, 0.5)
-title.Position = UDim2.fromScale(0.5, 0.3)
-title.Size = UDim2.fromScale(0.9, 0.22)
-title.BackgroundTransparency = 1
-title.Text = TITLE
-title.Font = Enum.Font.FredokaOne
-title.TextScaled = true
-title.TextColor3 = Color3.fromRGB(255, 255, 255)
-title.ZIndex = 5
-title.Parent = bg
-local tc = Instance.new("UITextSizeConstraint")
-tc.MaxTextSize = 130
-tc.Parent = title
-stroke(title, Color3.fromRGB(190, 60, 140), 8)
+-- Пузырьки
+local rng = Random.new()
+local bubbles = {}
+for i = 1, 14 do
+	local s = rng:NextInteger(18, 60)
+	local b = new("Frame", {
+		AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(s, s),
+		Position = UDim2.fromScale(rng:NextNumber(), rng:NextNumber()),
+		BackgroundColor3 = rgb(255, 255, 255), BackgroundTransparency = 0.6, BorderSizePixel = 0,
+	}, bg)
+	corner(b, 100)
+	stroke(b, rgb(255, 255, 255), 2).Transparency = 0.3
+	table.insert(bubbles, {o = b, x = b.Position.X.Scale, sp = rng:NextNumber(0.02, 0.05), ph = rng:NextNumber(0, 6.28)})
+end
 
--- Тень под кнопкой
-local shadow = Instance.new("Frame")
-shadow.AnchorPoint = Vector2.new(0.5, 0.5)
-shadow.Position = UDim2.new(0.5, 0, 0.62, 10)
-shadow.Size = UDim2.fromOffset(320, 100)
-shadow.BackgroundColor3 = Color3.fromRGB(30, 140, 90)
-shadow.ZIndex = 5
-shadow.Parent = bg
-round(shadow, 0.5)
+-- Облака
+local clouds = {}
+local function makeCloud(y, scale, speed, x0)
+	local c = new("Frame", {Size = UDim2.fromOffset(220 * scale, 90 * scale), Position = UDim2.fromScale(x0, y), BackgroundTransparency = 1}, bg)
+	local function part(x, yy, w, h)
+		new("Frame", {Position = UDim2.fromOffset(x * scale, yy * scale), Size = UDim2.fromOffset(w * scale, h * scale),
+			BackgroundColor3 = rgb(255, 255, 255), BorderSizePixel = 0}, c)
+	end
+	part(0, 30, 220, 60); part(25, 5, 80, 80); part(300 / 3, 0, 100, 100)
+	for _, p in ipairs(c:GetChildren()) do corner(p, 60) end
+	table.insert(clouds, {o = c, y = y, sp = speed, x0 = x0})
+end
+makeCloud(0.12, 1.2, 0.012, 0.1)
+makeCloud(0.30, 0.8, 0.02, 0.6)
+makeCloud(0.68, 1.0, 0.015, 0.35)
 
--- Кнопка
-local btn = Instance.new("TextButton")
-btn.AnchorPoint = Vector2.new(0.5, 0.5)
-btn.Position = UDim2.fromScale(0.5, 0.62)
-btn.Size = UDim2.fromOffset(320, 100)
-btn.BackgroundColor3 = Color3.fromRGB(80, 220, 140)
-btn.AutoButtonColor = false
-btn.Text = PLAY_TEXT
-btn.Font = Enum.Font.FredokaOne
-btn.TextSize = 54
-btn.TextColor3 = Color3.fromRGB(255, 255, 255)
-btn.ZIndex = 6
-btn.Parent = bg
-round(btn, 0.5)
-stroke(btn, Color3.fromRGB(255, 255, 255), 6)
-local tstroke = stroke(btn, Color3.fromRGB(30, 140, 90), 4)
-tstroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Contextual
+-- Холмы
+local hill2 = new("Frame", {AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.fromScale(0.25, 0.86), Size = UDim2.fromScale(1.1, 0.4), BackgroundColor3 = rgb(255, 255, 255), BorderSizePixel = 0}, bg)
+corner(hill2, 400); grad(hill2, rgb(130, 225, 100), rgb(70, 180, 80)); stroke(hill2, rgb(30, 110, 50), 5)
+local hill1 = new("Frame", {AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.fromScale(0.8, 0.91), Size = UDim2.fromScale(1.2, 0.4), BackgroundColor3 = rgb(255, 255, 255), BorderSizePixel = 0}, bg)
+corner(hill1, 400); grad(hill1, rgb(110, 215, 85), rgb(50, 160, 70)); stroke(hill1, rgb(30, 110, 50), 5)
 
-local bgrad = Instance.new("UIGradient")
-bgrad.Color = ColorSequence.new(Color3.fromRGB(150, 255, 190), Color3.fromRGB(50, 200, 120))
-bgrad.Rotation = 90
-bgrad.Parent = btn
+----------------------------------------------------------------
+-- ЦЕНТРАЛЬНЫЙ КОНТЕЙНЕР (масштабируется под экран)
+----------------------------------------------------------------
+local ui = new("Frame", {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(1000, 720), BackgroundTransparency = 1}, bg)
+local uiScale = new("UIScale", {}, ui)
+local function updateScale()
+	local v = camera.ViewportSize
+	uiScale.Scale = math.clamp(math.min(v.X / 1000, v.Y / 760), 0.4, 1.6)
+end
+updateScale()
+camera:GetPropertyChangedSignal("ViewportSize"):Connect(updateScale)
 
-local base = UDim2.fromOffset(320, 100)
-local big = UDim2.fromOffset(350, 110)
-local small = UDim2.fromOffset(295, 92)
+-- Заголовок (тень + основной слой)
+local titleHolder = new("Frame", {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromOffset(500, 170), Size = UDim2.fromOffset(900, 170), BackgroundTransparency = 1}, ui)
+local function titleLabel(offsetY, color, strokeColor)
+	local l = new("TextLabel", {
+		Size = UDim2.fromScale(1, 1), Position = UDim2.fromOffset(0, offsetY), BackgroundTransparency = 1,
+		Text = TITLE, Font = Enum.Font.FredokaOne, TextSize = 130, TextColor3 = color,
+	}, titleHolder)
+	stroke(l, strokeColor, 9)
+	return l
+end
+local titleShadow = titleLabel(10, rgb(120, 40, 110), rgb(120, 40, 110))
+local titleMain = titleLabel(0, rgb(255, 255, 255), rgb(90, 30, 90))
+titleMain.ZIndex = 2
+grad(titleMain, rgb(255, 250, 130), rgb(255, 150, 30), 90)
+
+-- Плашка-подзаголовок
+local pill = new("Frame", {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromOffset(500, 310), Size = UDim2.fromOffset(460, 56), BackgroundColor3 = rgb(255, 255, 255), BorderSizePixel = 0}, ui)
+corner(pill, 28); grad(pill, rgb(255, 130, 190), rgb(235, 80, 150)); stroke(pill, rgb(120, 40, 110), 5)
+new("TextLabel", {Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Text = SUBTITLE, Font = Enum.Font.FredokaOne, TextSize = 28, TextColor3 = rgb(255, 255, 255)}, pill)
+stroke(pill:FindFirstChildOfClass("TextLabel"), rgb(120, 40, 110), 3)
+
+----------------------------------------------------------------
+-- КНОПКА "ИГРАТЬ" (тень + лицо + блик + проблеск)
+----------------------------------------------------------------
+local holder = new("Frame", {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromOffset(500, 490), Size = UDim2.fromOffset(400, 125), BackgroundTransparency = 1}, ui)
+local btnScale = new("UIScale", {}, holder)
+
+local EDGE = rgb(20, 90, 55)
+local shadowF = new("Frame", {Size = UDim2.fromScale(1, 1), Position = UDim2.fromOffset(0, 12), BackgroundColor3 = rgb(25, 120, 70), BorderSizePixel = 0}, holder)
+corner(shadowF, 40); stroke(shadowF, EDGE, 6)
+
+local face = new("TextButton", {
+	Size = UDim2.fromScale(1, 1), BackgroundColor3 = rgb(255, 255, 255), BorderSizePixel = 0,
+	Text = "", AutoButtonColor = false, ClipsDescendants = true, ZIndex = 2,
+}, holder)
+corner(face, 40); stroke(face, EDGE, 6)
+grad(face, rgb(150, 255, 120), rgb(40, 190, 90), 90)
+
+local gloss = new("Frame", {Position = UDim2.fromScale(0.04, 0.07), Size = UDim2.fromScale(0.92, 0.38), BackgroundColor3 = rgb(255, 255, 255), BackgroundTransparency = 0.7, BorderSizePixel = 0, ZIndex = 3}, face)
+corner(gloss, 30)
+local shine = new("Frame", {AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.new(0, 45, 1.8, 0), Rotation = 20, BackgroundColor3 = rgb(255, 255, 255), BackgroundTransparency = 0.55, BorderSizePixel = 0, ZIndex = 4}, face)
+
+local playLabel = new("TextLabel", {Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Text = PLAY_TEXT, Font = Enum.Font.FredokaOne, TextSize = 66, TextColor3 = rgb(255, 255, 255), ZIndex = 5}, face)
+stroke(playLabel, rgb(20, 90, 55), 6)
+
+local hint = new("TextLabel", {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromOffset(500, 640), Size = UDim2.fromOffset(500, 36), BackgroundTransparency = 1, Text = "Нажми, чтобы начать!", Font = Enum.Font.FredokaOne, TextSize = 26, TextColor3 = rgb(255, 255, 255)}, ui)
+stroke(hint, rgb(30, 90, 160), 4)
+
+-- Состояние кнопки
 local started = false
+local targetScale, curScale = 1, 1
+local targetRot, curRot = 0, 0
+face.MouseEnter:Connect(function() if not started then targetScale, targetRot = 1.08, -3 end end)
+face.MouseLeave:Connect(function() if not started then targetScale, targetRot = 1, 0 end end)
+face.MouseButton1Down:Connect(function() if not started then targetScale = 0.94 end end)
+face.MouseButton1Up:Connect(function() if not started then targetScale = 1.08 end end)
 
-btn.MouseEnter:Connect(function()
-	if started then return end
-	tween(btn, 0.2, {Size = big, Rotation = -3}, Enum.EasingStyle.Back)
-	tween(shadow, 0.2, {Size = big}, Enum.EasingStyle.Back)
-end)
-btn.MouseLeave:Connect(function()
-	if started then return end
-	tween(btn, 0.2, {Size = base, Rotation = 0}, Enum.EasingStyle.Back)
-	tween(shadow, 0.2, {Size = base}, Enum.EasingStyle.Back)
-end)
-btn.MouseButton1Down:Connect(function()
-	if started then return end
-	tween(btn, 0.08, {Size = small})
-end)
-
--- Подсказка
-local hint = Instance.new("TextLabel")
-hint.AnchorPoint = Vector2.new(0.5, 0.5)
-hint.Position = UDim2.fromScale(0.5, 0.82)
-hint.Size = UDim2.fromOffset(400, 40)
-hint.BackgroundTransparency = 1
-hint.Text = "Нажми, чтобы начать приключение!"
-hint.Font = Enum.Font.FredokaOne
-hint.TextSize = 24
-hint.TextColor3 = Color3.fromRGB(255, 255, 255)
-hint.ZIndex = 5
-hint.Parent = bg
-stroke(hint, Color3.fromRGB(190, 60, 140), 3)
-
--- Анимации меню
+----------------------------------------------------------------
+-- АНИМАЦИЯ
+----------------------------------------------------------------
 local t0 = os.clock()
-local menuConn = RunService.RenderStepped:Connect(function()
+local menuConn = RunService.RenderStepped:Connect(function(dt)
 	local t = os.clock() - t0
-	grad.Rotation = 45 + math.sin(t * 0.4) * 25
-	title.Rotation = math.sin(t * 1.6) * 2.5
-	title.Position = UDim2.fromScale(0.5, 0.3 + math.sin(t * 2) * 0.01)
-	if not started then
-		btn.Position = UDim2.fromScale(0.5, 0.62 + math.sin(t * 3) * 0.008)
-		shadow.Position = UDim2.new(0.5, 0, 0.62, 10)
+	rays.Rotation = t * 4
+	titleHolder.Rotation = math.sin(t * 1.6) * 2
+	titleHolder.Position = UDim2.fromOffset(500, 170 + math.sin(t * 2) * 6)
+
+	curScale += (targetScale - curScale) * math.min(1, dt * 14)
+	curRot += (targetRot - curRot) * math.min(1, dt * 14)
+	btnScale.Scale = curScale * (1 + 0.025 * math.sin(t * 4))
+	holder.Rotation = curRot
+
+	shine.Position = UDim2.fromScale(((t * 0.45) % 2.2) - 0.4, 0.5)
+
+	for _, c in ipairs(clouds) do
+		c.o.Position = UDim2.fromScale(((c.x0 + t * c.sp) % 1.3) - 0.15, c.y)
 	end
-	for _, d in ipairs(bubbles) do
-		local y = (d.obj.Position.Y.Scale - d.speed * 0.016) % 1.2
-		d.obj.Position = UDim2.fromScale(d.x + math.sin(t + d.phase) * 0.02, y)
+	for _, b in ipairs(bubbles) do
+		local y = (b.o.Position.Y.Scale - b.sp * dt) % 1.15
+		b.o.Position = UDim2.fromScale(b.x + math.sin(t + b.ph) * 0.02, y)
 	end
 end)
 
--- Камера меню: медленно вращается вокруг точки
--- Свой вид: создай в Workspace Part с именем "MenuCamera" (Anchored)
+----------------------------------------------------------------
+-- КАМЕРА МЕНЮ (видна после исчезновения экрана)
+----------------------------------------------------------------
 local focus = Vector3.new(0, 5, 0)
 local spawnPart = workspace:FindFirstChildWhichIsA("SpawnLocation", true)
 if spawnPart then focus = spawnPart.Position + Vector3.new(0, 5, 0) end
@@ -208,42 +207,39 @@ local camConn = RunService.RenderStepped:Connect(function()
 		camera.CFrame = custom.CFrame
 	else
 		local a = (os.clock() - t0) * 0.15
-		local pos = focus + Vector3.new(math.cos(a) * 40, 15, math.sin(a) * 40)
-		camera.CFrame = CFrame.lookAt(pos, focus)
+		camera.CFrame = CFrame.lookAt(focus + Vector3.new(math.cos(a) * 40, 15, math.sin(a) * 40), focus)
 	end
 end)
 
--- Нажатие "Играть"
-btn.MouseButton1Click:Connect(function()
+----------------------------------------------------------------
+-- НАЖАТИЕ "ИГРАТЬ"
+----------------------------------------------------------------
+face.Activated:Connect(function()
 	if started then return end
 	started = true
-	btn.Active = false
-
-	tween(btn, 0.12, {Size = big}, Enum.EasingStyle.Back)
+	targetScale, targetRot = 1.15, 0
 	task.wait(0.12)
 
+	-- Экран растворяется
+	for _, o in ipairs(gui:GetDescendants()) do
+		if o:IsA("Frame") or o:IsA("TextLabel") or o:IsA("TextButton") then
+			tween(o, 0.7, {BackgroundTransparency = 1})
+			if not o:IsA("Frame") then tween(o, 0.7, {TextTransparency = 1}) end
+		elseif o:IsA("UIStroke") then
+			tween(o, 0.7, {Transparency = 1})
+		end
+	end
+	tween(btnScale, 0.7, {Scale = 0.2}, Enum.EasingStyle.Back, Enum.EasingDirection.In)
+
+	-- Камера летит к персонажу
 	local character = player.Character or player.CharacterAdded:Wait()
 	local hrp = character:WaitForChild("HumanoidRootPart", 5)
 	local hum = character:FindFirstChildOfClass("Humanoid")
-
 	camConn:Disconnect()
 	if hrp then
 		local goal = CFrame.lookAt(hrp.Position + Vector3.new(0, 6, 14), hrp.Position)
-		local ct = tween(camera, 1.2, {CFrame = goal}, Enum.EasingStyle.Quad, Enum.EasingDirection.InOut)
-		ct.Completed:Wait()
+		tween(camera, 1.3, {CFrame = goal}, Enum.EasingStyle.Quad, Enum.EasingDirection.InOut).Completed:Wait()
 	end
-
-	-- Плавное исчезновение
-	for _, o in ipairs(gui:GetDescendants()) do
-		if o:IsA("Frame") then
-			tween(o, 0.6, {BackgroundTransparency = 1})
-		elseif o:IsA("TextLabel") or o:IsA("TextButton") then
-			tween(o, 0.6, {TextTransparency = 1, BackgroundTransparency = 1})
-		elseif o:IsA("UIStroke") then
-			tween(o, 0.6, {Transparency = 1})
-		end
-	end
-	task.wait(0.7)
 
 	menuConn:Disconnect()
 	camera.CameraType = Enum.CameraType.Custom
@@ -251,3 +247,5 @@ btn.MouseButton1Click:Connect(function()
 	if controls then pcall(function() controls:Enable() end) end
 	gui:Destroy()
 end)
+
+print("[PlayMenu v2] экран создан")
