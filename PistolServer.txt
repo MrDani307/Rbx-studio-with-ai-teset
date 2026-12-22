@@ -1,0 +1,285 @@
+﻿-- PistolServer v2 (Script) | Место: ServerScriptService
+-- Изменения: попадания в деревья (событие TreeHit), без изменения остальной логики
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local ServerStorage = game:GetService("ServerStorage")
+local Debris = game:GetService("Debris")
+
+local CONFIG = {
+	Name = "Пистолет",
+	Damage = 25,
+	HeadshotMult = 2,
+	MagSize = 12,
+	FireDelay = 0.18,
+	ReloadTime = 1.5,
+	Range = 300,
+	ShotSoundId = "",
+	ReloadSoundId = "",
+	EmptySoundId = "",
+}
+
+local remotes = Instance.new("Folder")
+remotes.Name = "PistolRemotes"
+local fireRemote = Instance.new("RemoteEvent")
+fireRemote.Name = "Fire"
+fireRemote.Parent = remotes
+local reloadRemote = Instance.new("RemoteEvent")
+reloadRemote.Name = "Reload"
+reloadRemote.Parent = remotes
+remotes.Parent = ReplicatedStorage
+
+local states = setmetatable({}, {__mode = "k"})
+local function rgb(r, g, b) return Color3.fromRGB(r, g, b) end
+
+local function playSound(tool, id)
+	if id == "" then return end
+	local handle = tool:FindFirstChild("Handle")
+	if not handle then return end
+	local s = Instance.new("Sound")
+	s.SoundId = id
+	s.Volume = 0.8
+	s.RollOffMaxDistance = 150
+	s.Parent = handle
+	s:Play()
+	Debris:AddItem(s, 3)
+end
+
+local DARK = rgb(28, 30, 36)
+local STEEL = rgb(52, 55, 63)
+local GOLD = rgb(212, 175, 55)
+local WOOD = rgb(70, 45, 30)
+
+local PARTS = {
+	{"Slide",       Vector3.new(0.34, 0.4, 1.9),   CFrame.new(0, 0.75, -0.45), DARK,  Enum.Material.Metal},
+	{"Frame",       Vector3.new(0.3, 0.22, 1.6),   CFrame.new(0, 0.44, -0.6),  STEEL, Enum.Material.Metal},
+	{"SlideBand",   Vector3.new(0.37, 0.05, 1.2),  CFrame.new(0, 0.86, -0.6),  GOLD,  Enum.Material.Metal},
+	{"GripPanelL",  Vector3.new(0.05, 0.85, 0.5),  CFrame.new(-0.2, -0.02, 0.02), WOOD, Enum.Material.Wood},
+	{"GripPanelR",  Vector3.new(0.05, 0.85, 0.5),  CFrame.new(0.2, -0.02, 0.02),  WOOD, Enum.Material.Wood},
+	{"SightRear",   Vector3.new(0.1, 0.1, 0.12),   CFrame.new(0, 1.0, 0.35),   DARK,  Enum.Material.Metal},
+	{"SightFront",  Vector3.new(0.07, 0.1, 0.1),   CFrame.new(0, 1.0, -1.28),  GOLD,  Enum.Material.Metal},
+	{"GuardBottom", Vector3.new(0.12, 0.05, 0.55), CFrame.new(0, 0.2, -0.52),  STEEL, Enum.Material.Metal},
+	{"GuardFront",  Vector3.new(0.12, 0.2, 0.05),  CFrame.new(0, 0.27, -0.8),  STEEL, Enum.Material.Metal},
+	{"Trigger",     Vector3.new(0.06, 0.18, 0.06), CFrame.new(0, 0.3, -0.45),  GOLD,  Enum.Material.Metal},
+	{"MagBase",     Vector3.new(0.34, 0.1, 0.6),   CFrame.new(0, -0.6, 0.02),  GOLD,  Enum.Material.Metal},
+}
+
+local function buildPistol()
+	local tool = Instance.new("Tool")
+	tool.Name = CONFIG.Name
+	tool.RequiresHandle = true
+	tool.CanBeDropped = false
+	tool.ToolTip = "ЛКМ - огонь, R - перезарядка"
+
+	local handle = Instance.new("Part")
+	handle.Name = "Handle"
+	handle.Size = Vector3.new(0.35, 1.1, 0.55)
+	handle.Color = DARK
+	handle.Material = Enum.Material.SmoothPlastic
+	handle.CanCollide = false
+	handle.Parent = tool
+
+	local function attach(part, offset)
+		part.Anchored = false
+		part.CanCollide = false
+		part.Massless = true
+		part.CanTouch = false
+		local w = Instance.new("Weld")
+		w.Part0 = handle
+		w.Part1 = part
+		w.C0 = offset
+		w.Parent = part
+		part.Parent = tool
+	end
+
+	for _, d in ipairs(PARTS) do
+		local p = Instance.new("Part")
+		p.Name = d[1]
+		p.Size = d[2]
+		p.Color = d[4]
+		p.Material = d[5]
+		if d[5] == Enum.Material.Metal then p.Reflectance = 0.05 end
+		attach(p, d[3])
+	end
+
+	local barrel = Instance.new("Part")
+	barrel.Name = "Barrel"
+	barrel.Shape = Enum.PartType.Cylinder
+	barrel.Size = Vector3.new(0.3, 0.2, 0.2)
+	barrel.Color = rgb(18, 19, 22)
+	barrel.Material = Enum.Material.Metal
+	attach(barrel, CFrame.new(0, 0.75, -1.55) * CFrame.Angles(0, math.rad(90), 0))
+
+	local muzzle = Instance.new("Attachment")
+	muzzle.Name = "Muzzle"
+	muzzle.Position = Vector3.new(0.15, 0, 0)
+	muzzle.Parent = barrel
+
+	local flash = Instance.new("ParticleEmitter")
+	flash.Name = "Flash"
+	flash.Texture = "rbxasset://textures/particles/sparkles_main.dds"
+	flash.Color = ColorSequence.new(rgb(255, 230, 140), rgb(255, 120, 30))
+	flash.LightEmission = 1
+	flash.Size = NumberSequence.new({NumberSequenceKeypoint.new(0, 1.4), NumberSequenceKeypoint.new(1, 0)})
+	flash.Lifetime = NumberRange.new(0.06, 0.1)
+	flash.Speed = NumberRange.new(0)
+	flash.Rate = 0
+	flash.Enabled = false
+	flash.Parent = muzzle
+
+	local light = Instance.new("PointLight")
+	light.Name = "FlashLight"
+	light.Color = rgb(255, 190, 90)
+	light.Brightness = 3
+	light.Range = 12
+	light.Enabled = false
+	light.Parent = muzzle
+
+	tool:SetAttribute("IsPistol", true)
+	tool:SetAttribute("Ammo", CONFIG.MagSize)
+	tool:SetAttribute("MaxAmmo", CONFIG.MagSize)
+	tool:SetAttribute("Reloading", false)
+	tool:SetAttribute("FireDelay", CONFIG.FireDelay)
+	tool:SetAttribute("ReloadTime", CONFIG.ReloadTime)
+
+	states[tool] = {last = 0, id = 0}
+	tool.Unequipped:Connect(function()
+		local st = states[tool]
+		if st then st.id += 1 end
+		tool:SetAttribute("Reloading", false)
+	end)
+	return tool
+end
+
+local function startReload(tool)
+	local st = states[tool]
+	if not st or tool:GetAttribute("Reloading") then return end
+	if tool:GetAttribute("Ammo") >= CONFIG.MagSize then return end
+	st.id += 1
+	local id = st.id
+	tool:SetAttribute("Reloading", true)
+	playSound(tool, CONFIG.ReloadSoundId)
+	task.delay(CONFIG.ReloadTime, function()
+		if st.id ~= id or not tool.Parent then return end
+		tool:SetAttribute("Ammo", CONFIG.MagSize)
+		tool:SetAttribute("Reloading", false)
+	end)
+end
+
+local function muzzleFlash(tool)
+	local barrel = tool:FindFirstChild("Barrel")
+	local muzzle = barrel and barrel:FindFirstChild("Muzzle")
+	if not muzzle then return end
+	local flash = muzzle:FindFirstChild("Flash")
+	local light = muzzle:FindFirstChild("FlashLight")
+	if flash then flash:Emit(2) end
+	if light then
+		light.Enabled = true
+		task.delay(0.05, function() light.Enabled = false end)
+	end
+end
+
+local function impactFx(pos, normal, isBody)
+	local p = Instance.new("Part")
+	p.Anchored = true
+	p.CanCollide = false
+	p.CanQuery = false
+	p.CanTouch = false
+	p.Transparency = 1
+	p.Size = Vector3.new(0.2, 0.2, 0.2)
+	p.CFrame = CFrame.lookAt(pos, pos + normal)
+	local e = Instance.new("ParticleEmitter")
+	e.Texture = "rbxasset://textures/particles/sparkles_main.dds"
+	e.Color = ColorSequence.new(isBody and rgb(220, 40, 40) or rgb(255, 210, 120))
+	e.LightEmission = isBody and 0 or 1
+	e.Size = NumberSequence.new({NumberSequenceKeypoint.new(0, 0.35), NumberSequenceKeypoint.new(1, 0)})
+	e.Lifetime = NumberRange.new(0.15, 0.35)
+	e.Speed = NumberRange.new(8, 18)
+	e.SpreadAngle = Vector2.new(50, 50)
+	e.EmissionDirection = Enum.NormalId.Front
+	e.Rate = 0
+	e.Parent = p
+	p.Parent = workspace
+	e:Emit(isBody and 8 or 12)
+	Debris:AddItem(p, 1)
+end
+
+fireRemote.OnServerEvent:Connect(function(plr, tool, aimPos)
+	if typeof(tool) ~= "Instance" or typeof(aimPos) ~= "Vector3" then return end
+	local st = states[tool]
+	local char = plr.Character
+	if not st or not char or tool.Parent ~= char then return end
+	if aimPos ~= aimPos or aimPos.Magnitude > 1e6 then return end
+
+	local hum = char:FindFirstChildOfClass("Humanoid")
+	local head = char:FindFirstChild("Head")
+	if not hum or hum.Health <= 0 or not head then return end
+	if tool:GetAttribute("Reloading") then return end
+
+	local now = os.clock()
+	if now - st.last < CONFIG.FireDelay * 0.9 then return end
+
+	local ammo = tool:GetAttribute("Ammo")
+	if ammo <= 0 then
+		playSound(tool, CONFIG.EmptySoundId)
+		startReload(tool)
+		return
+	end
+
+	st.last = now
+	tool:SetAttribute("Ammo", ammo - 1)
+
+	local origin = head.Position
+	local offset = aimPos - origin
+	if offset.Magnitude < 1 then return end
+
+	local params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	params.FilterDescendantsInstances = {char}
+	local result = workspace:Raycast(origin, offset.Unit * CONFIG.Range, params)
+
+	muzzleFlash(tool)
+	playSound(tool, CONFIG.ShotSoundId)
+
+	if result then
+		local model = result.Instance:FindFirstAncestorOfClass("Model")
+		local targetHum = model and model:FindFirstChildOfClass("Humanoid")
+		if targetHum and targetHum.Health > 0 then
+			local dmg = CONFIG.Damage
+			if result.Instance.Name == "Head" then dmg *= CONFIG.HeadshotMult end
+			targetHum:TakeDamage(dmg)
+			impactFx(result.Position, result.Normal, true)
+		elseif model and model:GetAttribute("IsTree") then
+			local ev = ServerStorage:FindFirstChild("TreeHit")
+			if ev then ev:Fire(model, result.Instance, result.Position, result.Normal, offset.Unit) end
+		else
+			impactFx(result.Position, result.Normal, false)
+		end
+	end
+
+	if ammo - 1 <= 0 then startReload(tool) end
+end)
+
+reloadRemote.OnServerEvent:Connect(function(plr, tool)
+	if typeof(tool) ~= "Instance" or not states[tool] then return end
+	if plr.Character and tool.Parent == plr.Character then startReload(tool) end
+end)
+
+local function giveGun(plr, char)
+	local backpack = plr:WaitForChild("Backpack", 10)
+	local hum = char:WaitForChild("Humanoid", 10)
+	if not backpack or not hum then return end
+	local tool = buildPistol()
+	tool.Parent = backpack
+	task.wait(0.2)
+	if hum.Parent and hum.Health > 0 and tool.Parent == backpack then
+		hum:EquipTool(tool)
+	end
+end
+
+local function onPlayer(plr)
+	plr.CharacterAdded:Connect(function(char) giveGun(plr, char) end)
+	if plr.Character then task.spawn(giveGun, plr, plr.Character) end
+end
+
+Players.PlayerAdded:Connect(onPlayer)
+for _, plr in ipairs(Players:GetPlayers()) do onPlayer(plr) end
