@@ -16,6 +16,8 @@ local CFG = {
 	HeightMin = 26,      -- высота дерева в studs (скрипт сам подгоняет масштаб модели)
 	HeightMax = 42,
 	FootprintMul = 0.3,  -- плотность: расстояние между деревьями = ширина * это число
+	BuildTerrain = true, -- заменить Baseplate рельефом (Terrain)
+	DetailCount = 700,   -- папоротники, грибы, цветы, листья, камни
 }
 
 local rng = Random.new(CFG.Seed)
@@ -34,6 +36,7 @@ hitEvent.Name = "TreeHit"
 hitEvent.Parent = ServerStorage
 
 local trees = setmetatable({}, {__mode = "k"})
+local buildTerrain, placeDetail
 
 ----------------------------------------------------------------
 -- АТМОСФЕРА
@@ -180,7 +183,7 @@ groundParams.FilterDescendantsInstances = {forest}
 
 local function groundAt(x, z)
 	local r = workspace:Raycast(Vector3.new(x, 600, z), Vector3.new(0, -1200, 0), groundParams)
-	if not r or r.Material == Enum.Material.Water or r.Normal.Y < 0.9 then return nil end
+	if not r or r.Material == Enum.Material.Water or r.Normal.Y < 0.8 then return nil end
 	return r.Position
 end
 
@@ -311,66 +314,6 @@ local function plantTree(tpl, x, z, groundY)
 	m.Parent = treesFolder
 	return m
 end
-
-task.spawn(function()
-	local placed, attempts = 0, 0
-	while placed < CFG.TreeCount and attempts < CFG.TreeCount * 15 do
-		attempts += 1
-		local a, d = rn(0, 6.2832), math.sqrt(rn(0, 1)) * CFG.Radius
-		local x, z = math.cos(a) * d, math.sin(a) * d
-		if not nearSpawn(x, z) then
-			local tpl = templateAt(x, z)
-			local r = math.clamp(tpl.width * CFG.FootprintMul, 5, 14)
-			if spaceFree(x, z, r) then
-				local pos = groundAt(x, z)
-				if pos then
-					plantTree(tpl, x, z, pos.Y)
-					register(x, z, r)
-					placed += 1
-					if placed % 3 == 0 then task.wait() end
-				end
-			end
-		end
-	end
-
-	local ugFolder = ServerStorage:FindFirstChild("Undergrowth")
-	local made = 0
-	if ugFolder then
-		local list = {}
-		collect(ugFolder, list)
-		if #list > 0 then
-			local tries = 0
-			while made < CFG.UndergrowthCount and tries < CFG.UndergrowthCount * 8 do
-				tries += 1
-				local a, d = rn(0, 6.2832), math.sqrt(rn(0, 1)) * CFG.Radius
-				local x, z = math.cos(a) * d, math.sin(a) * d
-				local pos = (not nearSpawn(x, z)) and groundAt(x, z)
-				if pos then
-					local m = list[rng:NextInteger(1, #list)]:Clone()
-					local solid = has(m.Name, {"rock", "boulder", "log", "stump"})
-					for _, p in ipairs(m:GetDescendants()) do
-						if p:IsA("BaseScript") then p:Destroy()
-						elseif p:IsA("BasePart") then
-							p.Anchored = true
-							p.CanTouch = false
-							p.CanCollide = solid
-							p.CanQuery = solid
-							if has(p.Name, SOIL_WORDS) then p:Destroy() end
-						end
-					end
-					m:ScaleTo(rn(0.85, 1.3))
-					m:PivotTo(m:GetPivot() * CFrame.Angles(0, rn(0, 6.283), 0))
-					local cf, size = m:GetBoundingBox()
-					m:PivotTo(m:GetPivot() + Vector3.new(x - cf.Position.X, (pos.Y - 0.1) - (cf.Position.Y - size.Y / 2), z - cf.Position.Z))
-					m.Parent = under
-					made += 1
-					if made % 8 == 0 then task.wait() end
-				end
-			end
-		end
-	end
-	print("[Forest] деревьев: " .. placed .. ", подлесок: " .. made)
-end)
 
 ----------------------------------------------------------------
 -- ДЫРКИ ОТ ПУЛЬ
@@ -554,3 +497,249 @@ hitEvent.Event:Connect(function(tree, part, pos, normal, dir)
 	fx:FireAllClients("hit", tree, pos, normal, CFG.TreeHP - hp)
 	if hp <= 0 then task.spawn(breakTree, tree, dir) end
 end)
+
+----------------------------------------------------------------
+-- РЕЛЬЕФ (заменяет Baseplate)
+----------------------------------------------------------------
+function buildTerrain()
+	local terrain = workspace.Terrain
+	local bp = workspace:FindFirstChild("Baseplate")
+	local baseTop = 0
+	if bp and bp:IsA("BasePart") then baseTop = bp.Position.Y + bp.Size.Y / 2 end
+	local M = Enum.Material
+	terrain:SetMaterialColor(M.Grass, rgb(78, 112, 50))
+	terrain:SetMaterialColor(M.LeafyGrass, rgb(62, 96, 42))
+	terrain:SetMaterialColor(M.Ground, rgb(96, 78, 58))
+	terrain:SetMaterialColor(M.Mud, rgb(68, 54, 42))
+	terrain:SetMaterialColor(M.Rock, rgb(104, 100, 94))
+	pcall(function() terrain.Decoration = true end)
+
+	local cell, R, depth = 10, CFG.Radius + 60, 24
+	local function height(x, z)
+		local n = math.noise(x / 140 + 10.3, z / 140 + 10.3) + math.noise(x / 55 + 3.7, z / 55 + 3.7) * 0.5
+		local h = math.max(0, (n + 0.7) * 4.6)
+		local f = 1
+		for _, sp in ipairs(spawns) do
+			f = math.min(f, math.clamp(((Vector2.new(x, z) - sp).Magnitude - CFG.SpawnClearing) / 60, 0, 1))
+		end
+		return h * f
+	end
+	local function surface(x, z, h)
+		local m = math.noise(x / 30 + 50.1, z / 30 + 50.1)
+		local m2 = math.noise(x / 12 + 7.7, z / 12 + 7.7)
+		if h > 5.2 and m2 > 0.15 then return M.Rock end
+		if m > 0.2 then return M.Ground end
+		if m < -0.22 then return M.Mud end
+		if m2 > 0.12 then return M.LeafyGrass end
+		return M.Grass
+	end
+
+	local rows = 0
+	for x = -R, R, cell do
+		for z = -R, R, cell do
+			local cx, cz = x + cell / 2, z + cell / 2
+			local h = height(cx, cz)
+			local top = baseTop + h
+			local bodyBottom = baseTop - depth
+			terrain:FillBlock(CFrame.new(cx, top - 1.5, cz), Vector3.new(cell + 2, 3, cell + 2), surface(cx, cz, h))
+			terrain:FillBlock(CFrame.new(cx, (top - 3 + bodyBottom) / 2, cz), Vector3.new(cell + 2, top - 3 - bodyBottom, cell + 2), M.Ground)
+		end
+		rows += 1
+		if rows % 2 == 0 then task.wait() end
+	end
+	if bp then bp:Destroy() end
+	print("[Forest] рельеф построен")
+end
+
+----------------------------------------------------------------
+-- МЕЛКИЕ ДЕТАЛИ ПОДЛЕСКА
+----------------------------------------------------------------
+local details = Instance.new("Folder")
+details.Name = "Details"
+details.Parent = forest
+local BALL = Enum.PartType.Ball
+local SMOOTH, SLATE, FABRIC = Enum.Material.SmoothPlastic, Enum.Material.Slate, Enum.Material.Fabric
+local function flatCF(p) return CFrame.new(p) * CFrame.Angles(0, 0, math.rad(90)) end
+local function jitter(r) return Vector3.new(rn(-r, r), 0, rn(-r, r)) end
+local function shade(c, amt)
+	local d = rn(-amt, amt)
+	return Color3.new(math.clamp(c.R + d, 0, 1), math.clamp(c.G + d, 0, 1), math.clamp(c.B + d, 0, 1))
+end
+
+local function mushrooms(pos)
+	local red = rn(0, 1) < 0.6
+	for i = 1, rng:NextInteger(1, 4) do
+		local p = pos + jitter(1.2)
+		local s = rn(0.5, 1.2)
+		local stemH = 0.55 * s
+		mkPart(details, "Stem", CYL, Vector3.new(stemH, 0.14 * s, 0.14 * s), flatCF(p + Vector3.new(0, stemH / 2, 0)), rgb(232, 224, 205), SMOOTH, {CastShadow = false})
+		local capY = p.Y + stemH + 0.05 * s
+		mkPart(details, "Cap", BALL, Vector3.new(0.7 * s, 0.4 * s, 0.7 * s), CFrame.new(p.X, capY, p.Z),
+			red and rgb(178, 38, 32) or rgb(140, 92, 56), SMOOTH, {CastShadow = false})
+		if red then
+			for k = 1, 3 do
+				local a = rn(0, 6.283)
+				mkPart(details, "Dot", BALL, Vector3.new(0.09, 0.05, 0.09) * s,
+					CFrame.new(p.X + math.cos(a) * 0.17 * s, capY + 0.17 * s, p.Z + math.sin(a) * 0.17 * s),
+					rgb(250, 245, 235), SMOOTH, {CastShadow = false})
+			end
+		end
+	end
+end
+
+local FLOWERS = {rgb(250, 220, 60), rgb(245, 245, 245), rgb(170, 90, 200), rgb(230, 70, 70), rgb(90, 140, 230)}
+local function flowers(pos)
+	local color = FLOWERS[rng:NextInteger(1, #FLOWERS)]
+	for i = 1, rng:NextInteger(3, 7) do
+		local p = pos + jitter(1.6)
+		local h = rn(0.6, 1.0)
+		mkPart(details, "Stem", CYL, Vector3.new(h, 0.04, 0.04), flatCF(p + Vector3.new(0, h / 2, 0)), rgb(60, 110, 50), SMOOTH, {CastShadow = false})
+		mkPart(details, "Bloom", BALL, Vector3.new(0.22, 0.14, 0.22), CFrame.new(p + Vector3.new(0, h, 0)), color, SMOOTH, {CastShadow = false})
+	end
+end
+
+local LITTER = {rgb(170, 95, 40), rgb(140, 110, 45), rgb(100, 70, 40), rgb(190, 150, 50), rgb(120, 60, 30)}
+local function litter(pos)
+	for i = 1, rng:NextInteger(6, 11) do
+		local p = pos + jitter(1.8)
+		local w = rn(0.5, 1.3)
+		mkPart(details, "Litter", CYL, Vector3.new(0.04, w, w * rn(0.6, 1)),
+			CFrame.new(p + Vector3.new(0, 0.04, 0)) * CFrame.Angles(0, rn(0, 6.283), math.rad(90)),
+			shade(LITTER[rng:NextInteger(1, #LITTER)], 0.04), FABRIC, {CastShadow = false})
+	end
+end
+
+local function moss(pos)
+	local d = rn(2, 5)
+	mkPart(details, "Moss", CYL, Vector3.new(0.05, d, d * rn(0.7, 1)),
+		CFrame.new(pos + Vector3.new(0, 0.05, 0)) * CFrame.Angles(0, rn(0, 6.283), math.rad(90)),
+		shade(rgb(62, 102, 44), 0.03), Enum.Material.Grass, {CastShadow = false})
+end
+
+local function pebbles(pos)
+	for i = 1, rng:NextInteger(2, 5) do
+		local d = rn(0.3, 0.7)
+		mkPart(details, "Pebble", BALL, Vector3.new(d, d * 0.6, d),
+			CFrame.new(pos + jitter(1) + Vector3.new(0, d * 0.2, 0)) * CFrame.Angles(0, rn(0, 6.283), 0),
+			shade(rgb(112, 108, 100), 0.05), SLATE, {CastShadow = false})
+	end
+end
+
+local function fern(pos)
+	local n = 7
+	for i = 1, n do
+		local yaw = i / n * 6.283 + rn(-0.2, 0.2)
+		mkPart(details, "Frond", BLOCK, Vector3.new(0.45, 0.04, 2.4),
+			CFrame.new(pos + Vector3.new(0, 0.1, 0)) * CFrame.Angles(0, yaw, 0) * CFrame.Angles(math.rad(rn(22, 38)), 0, 0) * CFrame.new(0, 0, -1.1),
+			shade(rgb(56, 112, 46), 0.04), Enum.Material.Grass, {CastShadow = false})
+	end
+end
+
+local function rockCluster(pos)
+	for i = 1, rng:NextInteger(2, 4) do
+		mkPart(details, "Rock", BLOCK, Vector3.new(rn(0.8, 2.6), rn(0.6, 1.6), rn(0.8, 2.6)),
+			CFrame.new(pos + jitter(1.8) + Vector3.new(0, 0.2, 0)) * CFrame.Angles(rn(-0.3, 0.3), rn(0, 6.283), rn(-0.3, 0.3)),
+			shade(rgb(110, 108, 102), 0.05), SLATE, {CanCollide = true, CanQuery = true})
+	end
+	if rn(0, 1) < 0.6 then moss(pos) end
+end
+
+local function fallenLog(pos)
+	local r = rn(0.4, 0.8)
+	local len = rn(6, 12)
+	local yaw = rn(0, 6.283)
+	local cf = CFrame.new(pos + Vector3.new(0, r * 0.6, 0)) * CFrame.Angles(0, yaw, 0)
+	mkPart(details, "Log", CYL, Vector3.new(len, r * 2, r * 2), cf, shade(rgb(70, 54, 42), 0.03), WOOD, {CanCollide = true, CanQuery = true})
+	mkPart(details, "LogMoss", BALL, Vector3.new(len * 0.45, r * 0.7, r * 1.6), cf * CFrame.new(rn(-1, 1), r * 0.8, 0), rgb(62, 102, 44), Enum.Material.Grass, {CastShadow = false})
+end
+
+local KINDS = {
+	{0.22, fern}, {0.36, mushrooms}, {0.50, flowers}, {0.70, litter},
+	{0.78, pebbles}, {0.86, rockCluster}, {0.93, moss}, {1.00, fallenLog},
+}
+function placeDetail(pos)
+	local v = rn(0, 1)
+	for _, k in ipairs(KINDS) do
+		if v <= k[1] then k[2](pos) return end
+	end
+end
+
+task.spawn(function()
+	if CFG.BuildTerrain then buildTerrain() end
+	local placed, attempts = 0, 0
+	while placed < CFG.TreeCount and attempts < CFG.TreeCount * 15 do
+		attempts += 1
+		local a, d = rn(0, 6.2832), math.sqrt(rn(0, 1)) * CFG.Radius
+		local x, z = math.cos(a) * d, math.sin(a) * d
+		if not nearSpawn(x, z) then
+			local tpl = templateAt(x, z)
+			local r = math.clamp(tpl.width * CFG.FootprintMul, 5, 14)
+			if spaceFree(x, z, r) then
+				local pos = groundAt(x, z)
+				if pos then
+					plantTree(tpl, x, z, pos.Y)
+					register(x, z, r)
+					placed += 1
+					if placed % 3 == 0 then task.wait() end
+				end
+			end
+		end
+	end
+
+	local ugFolder = ServerStorage:FindFirstChild("Undergrowth")
+	local made = 0
+	if ugFolder then
+		local list = {}
+		collect(ugFolder, list)
+		if #list > 0 then
+			local tries = 0
+			while made < CFG.UndergrowthCount and tries < CFG.UndergrowthCount * 8 do
+				tries += 1
+				local a, d = rn(0, 6.2832), math.sqrt(rn(0, 1)) * CFG.Radius
+				local x, z = math.cos(a) * d, math.sin(a) * d
+				local pos = (not nearSpawn(x, z)) and groundAt(x, z)
+				if pos then
+					local m = list[rng:NextInteger(1, #list)]:Clone()
+					local solid = has(m.Name, {"rock", "boulder", "log", "stump"})
+					for _, p in ipairs(m:GetDescendants()) do
+						if p:IsA("BaseScript") then p:Destroy()
+						elseif p:IsA("BasePart") then
+							p.Anchored = true
+							p.CanTouch = false
+							p.CanCollide = solid
+							p.CanQuery = solid
+							if has(p.Name, SOIL_WORDS) then p:Destroy() end
+						end
+					end
+					m:ScaleTo(rn(0.85, 1.3))
+					m:PivotTo(m:GetPivot() * CFrame.Angles(0, rn(0, 6.283), 0))
+					local cf, size = m:GetBoundingBox()
+					m:PivotTo(m:GetPivot() + Vector3.new(x - cf.Position.X, (pos.Y - 0.1) - (cf.Position.Y - size.Y / 2), z - cf.Position.Z))
+					m.Parent = under
+					made += 1
+					if made % 8 == 0 then task.wait() end
+				end
+			end
+		end
+	end
+	local dmade, dtries = 0, 0
+	while dmade < CFG.DetailCount and dtries < CFG.DetailCount * 6 do
+		dtries += 1
+		local a, d = rn(0, 6.2832), math.sqrt(rn(0, 1)) * CFG.Radius
+		local x, z = math.cos(a) * d, math.sin(a) * d
+		local pos = groundAt(x, z)
+		if pos then
+			local near = false
+			for _, sp in ipairs(spawns) do
+				if (Vector2.new(x, z) - sp).Magnitude < 10 then near = true end
+			end
+			if not near then
+				placeDetail(pos)
+				dmade += 1
+				if dmade % 20 == 0 then task.wait() end
+			end
+		end
+	end
+	print("[Forest] деревьев: " .. placed .. ", подлесок: " .. made .. ", мелкие детали: " .. dmade)
+end)
+

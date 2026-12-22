@@ -203,6 +203,14 @@ local function impactFx(pos, normal, isBody)
 	Debris:AddItem(p, 1)
 end
 
+local function findTree(inst)
+	while inst and inst ~= workspace do
+		if inst:GetAttribute("IsTree") then return inst end
+		inst = inst.Parent
+	end
+	return nil
+end
+
 fireRemote.OnServerEvent:Connect(function(plr, tool, aimPos)
 	if typeof(tool) ~= "Instance" or typeof(aimPos) ~= "Vector3" then return end
 	local st = states[tool]
@@ -241,16 +249,17 @@ fireRemote.OnServerEvent:Connect(function(plr, tool, aimPos)
 	playSound(tool, CONFIG.ShotSoundId)
 
 	if result then
+		local treeModel = findTree(result.Instance)
 		local model = result.Instance:FindFirstAncestorOfClass("Model")
 		local targetHum = model and model:FindFirstChildOfClass("Humanoid")
-		if targetHum and targetHum.Health > 0 then
+		if treeModel then
+			local ev = ServerStorage:FindFirstChild("TreeHit")
+			if ev then ev:Fire(treeModel, result.Instance, result.Position, result.Normal, offset.Unit) end
+		elseif targetHum and targetHum.Health > 0 then
 			local dmg = CONFIG.Damage
 			if result.Instance.Name == "Head" then dmg *= CONFIG.HeadshotMult end
 			targetHum:TakeDamage(dmg)
 			impactFx(result.Position, result.Normal, true)
-		elseif model and model:GetAttribute("IsTree") then
-			local ev = ServerStorage:FindFirstChild("TreeHit")
-			if ev then ev:Fire(model, result.Instance, result.Position, result.Normal, offset.Unit) end
 		else
 			impactFx(result.Position, result.Normal, false)
 		end
