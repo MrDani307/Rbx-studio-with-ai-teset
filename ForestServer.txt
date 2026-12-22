@@ -1,4 +1,4 @@
-﻿-- ForestServer v3 (Script) | Место: ServerScriptService
+﻿-- ForestServer v4 (Script) | Место: ServerScriptService
 -- Лес из готовых моделей в ServerStorage > TreeModels (+ необязательно ServerStorage > Undergrowth)
 local ServerStorage = game:GetService("ServerStorage")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
