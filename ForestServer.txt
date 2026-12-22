@@ -1,0 +1,603 @@
+﻿-- ForestServer (Script) | Место: ServerScriptService
+-- Лес, деревья (18 попаданий = падение), дырки от пуль, атмосфера
+local ServerStorage = game:GetService("ServerStorage")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Lighting = game:GetService("Lighting")
+local RunService = game:GetService("RunService")
+
+local CFG = {
+	Seed = 20261223,
+	Radius = 450,
+	TreeCount = 400,
+	UndergrowthCount = 280,
+	SpawnClearing = 45,
+	TreeHP = 18,
+	SettleTime = 1.5,
+}
+
+local rng = Random.new(CFG.Seed)
+local function rn(a, b) return rng:NextNumber(a, b) end
+local function ri(a, b) return rng:NextInteger(a, b) end
+local function rgb(r, g, b) return Color3.fromRGB(r, g, b) end
+local function shade(c, amt)
+	local d = rn(-amt, amt)
+	return Color3.new(math.clamp(c.R + d, 0, 1), math.clamp(c.G + d, 0, 1), math.clamp(c.B + d, 0, 1))
+end
+
+local remotes = Instance.new("Folder")
+remotes.Name = "ForestRemotes"
+local fx = Instance.new("RemoteEvent")
+fx.Name = "TreeFx"
+fx.Parent = remotes
+remotes.Parent = ReplicatedStorage
+
+local hitEvent = Instance.new("BindableEvent")
+hitEvent.Name = "TreeHit"
+hitEvent.Parent = ServerStorage
+
+local trees = setmetatable({}, {__mode = "k"})
+
+----------------------------------------------------------------
+-- АТМОСФЕРА
+----------------------------------------------------------------
+local function setupAtmosphere()
+	-- Lighting.Technology = Future нужно включить вручную в Studio (свойство недоступно скриптам)
+	Lighting.ClockTime = 16.8
+	Lighting.GeographicLatitude = 50
+	Lighting.Brightness = 2.4
+	Lighting.Ambient = rgb(72, 80, 70)
+	Lighting.OutdoorAmbient = rgb(95, 105, 98)
+	Lighting.ColorShift_Top = rgb(255, 224, 180)
+	Lighting.GlobalShadows = true
+	pcall(function() Lighting.ShadowSoftness = 0.15 end)
+	Lighting.EnvironmentDiffuseScale = 0.6
+	Lighting.EnvironmentSpecularScale = 0.4
+
+	for _, c in ipairs(Lighting:GetChildren()) do
+		if c:IsA("Atmosphere") or c:IsA("ColorCorrectionEffect") or c:IsA("BloomEffect")
+			or c:IsA("SunRaysEffect") or c:IsA("DepthOfFieldEffect") then c:Destroy() end
+	end
+	if not Lighting:FindFirstChildOfClass("Sky") then Instance.new("Sky").Parent = Lighting end
+
+	local a = Instance.new("Atmosphere")
+	a.Density = 0.32; a.Offset = 0.2; a.Color = rgb(190, 205, 220)
+	a.Decay = rgb(120, 110, 100); a.Glare = 0.25; a.Haze = 1.4
+	a.Parent = Lighting
+
+	local cc = Instance.new("ColorCorrectionEffect")
+	cc.Contrast = 0.1; cc.Saturation = 0.12; cc.TintColor = rgb(255, 247, 235)
+	cc.Parent = Lighting
+
+	local bl = Instance.new("BloomEffect")
+	bl.Intensity = 0.25; bl.Size = 22; bl.Threshold = 1.9
+	bl.Parent = Lighting
+
+	local sr = Instance.new("SunRaysEffect")
+	sr.Intensity = 0.1; sr.Spread = 0.7
+	sr.Parent = Lighting
+
+	local dof = Instance.new("DepthOfFieldEffect")
+	dof.FarIntensity = 0.12; dof.FocusDistance = 90; dof.InFocusRadius = 60; dof.NearIntensity = 0
+	dof.Parent = Lighting
+
+	local terrain = workspace:FindFirstChildOfClass("Terrain")
+	if terrain then
+		local cl = terrain:FindFirstChildOfClass("Clouds") or Instance.new("Clouds")
+		cl.Cover = 0.55; cl.Density = 0.55; cl.Color = rgb(255, 244, 232)
+		cl.Parent = terrain
+	end
+end
+setupAtmosphere()
+
+----------------------------------------------------------------
+-- ПОМОЩНИКИ ДЛЯ ДЕТАЛЕЙ
+----------------------------------------------------------------
+local function mkPart(parent, name, shape, size, cf, color, mat, props)
+	local p = Instance.new("Part")
+	p.Name = name
+	p.Shape = shape
+	p.Size = size
+	p.CFrame = cf
+	p.Color = color
+	p.Material = mat
+	p.Anchored = true
+	p.CanCollide = false
+	p.CanQuery = false
+	p.CanTouch = false
+	p.TopSurface = Enum.SurfaceType.Smooth
+	p.BottomSurface = Enum.SurfaceType.Smooth
+	if props then for k, v in pairs(props) do p[k] = v end end
+	p.Parent = parent
+	return p
+end
+
+local CYL, BALL, BLOCK = Enum.PartType.Cylinder, Enum.PartType.Ball, Enum.PartType.Block
+local WOOD, GRASS = Enum.Material.Wood, Enum.Material.Grass
+
+local function segment(parent, name, a, b, radius, color, mat, props)
+	local len = (b - a).Magnitude
+	if len < 0.05 then return nil end
+	local cf = CFrame.lookAt((a + b) / 2, b) * CFrame.Angles(0, math.rad(90), 0)
+	return mkPart(parent, name, CYL, Vector3.new(len, radius * 2, radius * 2), cf, color, mat, props)
+end
+
+local function leafBall(parent, center, d, color, flat)
+	local cf = CFrame.new(center) * CFrame.Angles(rn(-0.3, 0.3), rn(0, 6.28), rn(-0.3, 0.3))
+	return mkPart(parent, "Leaf", BALL, Vector3.new(d, d * (flat or 1), d), cf, color, GRASS)
+end
+
+local function pathPoint(pts, f)
+	local total = 0
+	for _, s in ipairs(pts) do total += (s.b - s.a).Magnitude end
+	local target, acc = total * f, 0
+	for _, s in ipairs(pts) do
+		local l = (s.b - s.a).Magnitude
+		if acc + l >= target then
+			return s.a:Lerp(s.b, (target - acc) / l), s.rad
+		end
+		acc += l
+	end
+	local s = pts[#pts]
+	return s.b, s.rad
+end
+
+local function buildTrunk(model, base, H, r0, rTop, nSeg, lean, cLow, cHigh, mat)
+	local stumpH = 3.2
+	local p = base - Vector3.new(0, 0.4, 0)
+	local L = Vector3.zero
+	local segs, pts = {}, {}
+	for i = 1, nSeg do
+		local len = (i == 1) and (stumpH + 0.4) or ((H - stumpH) / (nSeg - 1))
+		L = L * 0.85 + Vector3.new(rn(-lean, lean), 0, rn(-lean, lean))
+		local dir = Vector3.new(L.X + 0.002, 1, L.Z + 0.002).Unit
+		local q = p + dir * len
+		local t0, t1 = (i - 1) / nSeg, i / nSeg
+		local ra = r0 + (rTop - r0) * t0 ^ 0.8
+		local rb = r0 + (rTop - r0) * t1 ^ 0.8
+		local rad = (ra + rb) / 2
+		segs[i] = segment(model, "Trunk" .. i, p, q + dir * 0.3, rad,
+			shade(cLow:Lerp(cHigh, t0), 0.015), mat, {CanQuery = true, CanCollide = i <= 2})
+		pts[i] = {a = p, b = q, rad = rad}
+		p = q
+	end
+	return {segs = segs, pts = pts}
+end
+
+local function addRoots(model, base, r0, n, color, mat)
+	for i = 1, n do
+		local ang = (i - 1) / n * 6.283 + rn(-0.4, 0.4)
+		local out = Vector3.new(math.cos(ang), 0, math.sin(ang))
+		segment(model, "TrunkRoot",
+			base + out * r0 * 0.4 + Vector3.new(0, r0 * 0.8, 0),
+			base + out * r0 * rn(2.2, 3.2) - Vector3.new(0, 0.5, 0),
+			r0 * rn(0.28, 0.4), shade(color, 0.02), mat, {CanQuery = true, CanCollide = true})
+	end
+end
+
+local function branch(model, trunk, f, target, thick, color, mat)
+	local pt, rad = pathPoint(trunk.pts, f)
+	segment(model, "Branch", pt, target, math.max(thick, rad * 0.3), color, mat)
+end
+
+----------------------------------------------------------------
+-- ПОРОДЫ
+----------------------------------------------------------------
+local function buildOak(model, base)
+	local H, r0 = rn(27, 37), rn(2.0, 2.8)
+	local barkLow, barkHigh = rgb(78, 60, 46), rgb(96, 76, 58)
+	local trunk = buildTrunk(model, base, H, r0, r0 * 0.32, 7, 0.09, barkLow, barkHigh, WOOD)
+	addRoots(model, base, r0, ri(5, 6), barkLow, WOOD)
+	local top = trunk.pts[#trunk.pts].b
+	local greens = {rgb(52, 98, 38), rgb(66, 116, 44), rgb(80, 134, 52), rgb(44, 84, 34)}
+	local crownR = rn(8, 11)
+	for i = 1, 16 do
+		local a, d = rn(0, 6.283), (rn(0, 1) ^ 0.7) * crownR
+		local y = rn(-4, 5)
+		local c = top + Vector3.new(math.cos(a) * d, y - 1, math.sin(a) * d)
+		local k = math.clamp((y + 4) / 9, 0, 1)
+		local col = rgb(34, 70, 30):Lerp(greens[ri(1, #greens)], 0.45 + 0.55 * k)
+		leafBall(model, c, rn(8, 13) * (1 - d / crownR * 0.25), col, rn(0.75, 0.95))
+	end
+	for i = 1, ri(4, 5) do
+		local a = rn(0, 6.283)
+		branch(model, trunk, rn(0.55, 0.8),
+			top + Vector3.new(math.cos(a) * rn(5, 9), rn(-7, -2), math.sin(a) * rn(5, 9)), 0.35, barkHigh, WOOD)
+	end
+	return trunk, top, rgb(66, 116, 44), Vector3.new(0.4, 0.02, 0.3), barkLow
+end
+
+local function buildPine(model, base)
+	local H, r0 = rn(44, 58), rn(1.3, 1.8)
+	local barkLow, barkHigh = rgb(86, 60, 44), rgb(176, 100, 62)
+	local trunk = buildTrunk(model, base, H, r0, r0 * 0.35, 9, 0.03, barkLow, barkHigh, WOOD)
+	addRoots(model, base, r0, 3, barkLow, WOOD)
+	local top = trunk.pts[#trunk.pts].b
+	for i = 1, 5 do
+		local pt = pathPoint(trunk.pts, rn(0.35, 0.6))
+		local a, len = rn(0, 6.283), rn(3, 5)
+		segment(model, "Branch", pt, pt + Vector3.new(math.cos(a) * len, rn(0.3, 1.5), math.sin(a) * len), 0.18, barkLow, WOOD)
+	end
+	for i = 1, 7 do
+		local t = (i - 1) / 6
+		local c = top + Vector3.new(rn(-2.5, 2.5), -15 + t * 14 + rn(-1, 1), rn(-2.5, 2.5))
+		local col = shade(rgb(44, 86, 48), 0.03)
+		leafBall(model, c, (1 - t * 0.55) * rn(10, 14), col, 0.45)
+	end
+	return trunk, top, rgb(44, 86, 48), Vector3.new(0.05, 0.05, 0.45), barkLow
+end
+
+local function buildSpruce(model, base)
+	local H, r0 = rn(38, 52), rn(1.2, 1.6)
+	local bark = rgb(66, 48, 38)
+	local trunk = buildTrunk(model, base, H, r0, r0 * 0.3, 8, 0.025, bark, rgb(78, 58, 44), WOOD)
+	addRoots(model, base, r0, 3, bark, WOOD)
+	local top = trunk.pts[#trunk.pts].b
+	local Rmax, tiers = rn(7.5, 9.5), 10
+	for i = 1, tiers do
+		local t = (i - 1) / (tiers - 1)
+		local f = 0.2 + 0.78 * t
+		local pt = pathPoint(trunk.pts, f)
+		local R = Rmax * (1 - t) ^ 0.85 + 0.8
+		local c = pt + Vector3.new(rn(-0.5, 0.5), 0, rn(-0.5, 0.5))
+		leafBall(model, c, R * 2, shade(rgb(30, 72, 46), 0.03), 0.38)
+		if i <= 6 then
+			leafBall(model, c - Vector3.new(0, 1.5, 0), R * 1.75, shade(rgb(22, 56, 38), 0.03), 0.32)
+		end
+	end
+	return trunk, top, rgb(30, 72, 46), Vector3.new(0.05, 0.05, 0.4), bark
+end
+
+local function buildBirch(model, base)
+	local H, r0 = rn(24, 32), rn(0.9, 1.25)
+	local white = rgb(236, 233, 224)
+	local trunk = buildTrunk(model, base, H, r0, r0 * 0.35, 8, 0.09, white, rgb(224, 220, 210), Enum.Material.SmoothPlastic)
+	addRoots(model, base, r0, 3, rgb(200, 196, 188), Enum.Material.SmoothPlastic)
+	local top = trunk.pts[#trunk.pts].b
+	for i = 1, 9 do
+		local pt, rad = pathPoint(trunk.pts, rn(0.08, 0.9))
+		local a = rn(0, 6.283)
+		local radial = Vector3.new(math.cos(a), 0, math.sin(a))
+		local pos = pt + radial * (rad + 0.02)
+		mkPart(model, "Mark", CYL, Vector3.new(0.05, rn(0.5, 0.9), rn(0.25, 0.5)),
+			CFrame.lookAt(pos, pos + radial) * CFrame.Angles(0, math.rad(90), 0), rgb(34, 31, 29),
+			Enum.Material.SmoothPlastic, {CastShadow = false})
+	end
+	local lc = {rgb(132, 172, 66), rgb(112, 150, 58), rgb(160, 190, 85)}
+	for i = 1, 11 do
+		local a, d = rn(0, 6.283), rn(0, 5)
+		local c = top + Vector3.new(math.cos(a) * d, rn(-9, 2), math.sin(a) * d)
+		leafBall(model, c, rn(5, 8), shade(lc[ri(1, 3)], 0.03), 0.85)
+	end
+	for i = 1, 4 do
+		local a = rn(0, 6.283)
+		branch(model, trunk, rn(0.55, 0.8), top + Vector3.new(math.cos(a) * rn(3, 5), rn(-6, -2), math.sin(a) * rn(3, 5)), 0.2, white, Enum.Material.SmoothPlastic)
+	end
+	return trunk, top, rgb(140, 176, 70), Vector3.new(0.3, 0.02, 0.22), white
+end
+
+local SPECIES = {
+	Oak = {radius = 16, build = buildOak},
+	Pine = {radius = 11, build = buildPine},
+	Spruce = {radius = 10, build = buildSpruce},
+	Birch = {radius = 9, build = buildBirch},
+}
+
+local function makeTree(folder, name, base, builder)
+	local model = Instance.new("Model")
+	model.Name = "Tree_" .. name
+	local trunk, top, leafColor, leafSize, barkColor = builder(model, base)
+	model.PrimaryPart = trunk.segs[1]
+	model:SetAttribute("IsTree", true)
+	model:SetAttribute("Species", name)
+	model:SetAttribute("HP", CFG.TreeHP)
+	model:SetAttribute("Broken", false)
+	model:SetAttribute("BasePos", base)
+	model:SetAttribute("TopPos", top)
+	model:SetAttribute("LeafColor", leafColor)
+	model:SetAttribute("LeafSize", leafSize)
+	model:SetAttribute("BarkColor", barkColor)
+	pcall(function() model.ModelStreamingMode = Enum.ModelStreamingMode.Atomic end)
+	trees[model] = {
+		stump = trunk.segs[1], seg2 = trunk.segs[2], top = top, topPart = trunk.segs[#trunk.segs],
+		cut = trunk.pts[1].b, cutRad = trunk.pts[1].rad, holes = 0, falling = false,
+	}
+	model.Parent = folder
+	return model
+end
+
+----------------------------------------------------------------
+-- ПОДГОТОВКА ЛЕСА
+----------------------------------------------------------------
+local forest = Instance.new("Folder")
+forest.Name = "Forest"
+forest.Parent = workspace
+local groveFolders = {}
+for name in pairs(SPECIES) do
+	local f = Instance.new("Folder")
+	f.Name = name
+	f.Parent = forest
+	groveFolders[name] = f
+end
+local under = Instance.new("Folder")
+under.Name = "Undergrowth"
+under.Parent = forest
+
+local groundParams = RaycastParams.new()
+groundParams.FilterType = Enum.RaycastFilterType.Exclude
+groundParams.FilterDescendantsInstances = {forest}
+
+local function groundAt(x, z)
+	local r = workspace:Raycast(Vector3.new(x, 600, z), Vector3.new(0, -1200, 0), groundParams)
+	if not r or r.Material == Enum.Material.Water or r.Normal.Y < 0.9 then return nil end
+	return r.Position
+end
+
+local spawns = {Vector2.zero}
+for _, d in ipairs(workspace:GetDescendants()) do
+	if d:IsA("SpawnLocation") then table.insert(spawns, Vector2.new(d.Position.X, d.Position.Z)) end
+end
+local function nearSpawn(x, z)
+	for _, s in ipairs(spawns) do
+		if (Vector2.new(x, z) - s).Magnitude < CFG.SpawnClearing then return true end
+	end
+	return false
+end
+
+-- Рощи: центры по породам, ближайший центр определяет породу
+local names = {"Oak", "Pine", "Spruce", "Birch"}
+local centers = {}
+for tries = 1, 800 do
+	if #centers >= 8 then break end
+	local a, d = rn(0, 6.283), math.sqrt(rn(0, 1)) * CFG.Radius * 0.85
+	local cand = Vector2.new(math.cos(a) * d, math.sin(a) * d)
+	local ok = true
+	for _, c in ipairs(centers) do
+		if (c.pos - cand).Magnitude < 150 then ok = false break end
+	end
+	if ok then table.insert(centers, {pos = cand, species = names[(#centers % 4) + 1]}) end
+end
+while #centers < 8 do
+	local a, d = rn(0, 6.283), rn(0, CFG.Radius * 0.8)
+	table.insert(centers, {pos = Vector2.new(math.cos(a) * d, math.sin(a) * d), species = names[(#centers % 4) + 1]})
+end
+
+local function speciesAt(x, z)
+	local best, bd = "Oak", math.huge
+	for _, c in ipairs(centers) do
+		local d = (c.pos - Vector2.new(x, z)).Magnitude * (1 + rn(0, 0.1))
+		if d < bd then bd, best = d, c.species end
+	end
+	return best
+end
+
+local CELL, grid = 34, {}
+local function key(cx, cz) return cx .. "," .. cz end
+local function spaceFree(x, z, r)
+	local cx, cz = math.floor(x / CELL), math.floor(z / CELL)
+	for dx = -1, 1 do
+		for dz = -1, 1 do
+			local list = grid[key(cx + dx, cz + dz)]
+			if list then
+				for _, e in ipairs(list) do
+					local ddx, ddz = e.x - x, e.z - z
+					if ddx * ddx + ddz * ddz < (r + e.r) ^ 2 then return false end
+				end
+			end
+		end
+	end
+	return true
+end
+local function register(x, z, r)
+	local k = key(math.floor(x / CELL), math.floor(z / CELL))
+	grid[k] = grid[k] or {}
+	table.insert(grid[k], {x = x, z = z, r = r})
+end
+
+task.spawn(function()
+	local placed, attempts = 0, 0
+	while placed < CFG.TreeCount and attempts < CFG.TreeCount * 15 do
+		attempts += 1
+		local a, d = rn(0, 6.2832), math.sqrt(rn(0, 1)) * CFG.Radius
+		local x, z = math.cos(a) * d, math.sin(a) * d
+		if not nearSpawn(x, z) then
+			local sp = speciesAt(x, z)
+			local def = SPECIES[sp]
+			if spaceFree(x, z, def.radius) then
+				local pos = groundAt(x, z)
+				if pos then
+					makeTree(groveFolders[sp], sp, pos, def.build)
+					register(x, z, def.radius)
+					placed += 1
+					if placed % 3 == 0 then task.wait() end
+				end
+			end
+		end
+	end
+
+	-- Подлесок: кусты, камни, поваленные брёвна
+	local made, tries2 = 0, 0
+	while made < CFG.UndergrowthCount and tries2 < CFG.UndergrowthCount * 8 do
+		tries2 += 1
+		local a, d = rn(0, 6.2832), math.sqrt(rn(0, 1)) * CFG.Radius
+		local x, z = math.cos(a) * d, math.sin(a) * d
+		local pos = (not nearSpawn(x, z)) and groundAt(x, z)
+		if pos then
+			made += 1
+			local kind = rn(0, 1)
+			if kind < 0.55 then
+				for i = 1, ri(2, 3) do
+					leafBall(under, pos + Vector3.new(rn(-1.2, 1.2), rn(0.6, 1.2), rn(-1.2, 1.2)), rn(2.5, 4.5),
+						shade(rgb(52, 100, 40), 0.04), 0.7)
+				end
+			elseif kind < 0.85 then
+				mkPart(under, "Rock", BLOCK, Vector3.new(rn(1.2, 3.5), rn(0.8, 2), rn(1.2, 3.5)),
+					CFrame.new(pos + Vector3.new(0, 0.3, 0)) * CFrame.Angles(rn(-0.3, 0.3), rn(0, 6.28), rn(-0.3, 0.3)),
+					shade(rgb(110, 108, 102), 0.05), Enum.Material.Slate, {CanCollide = true, CanQuery = true})
+			else
+				local r = rn(0.5, 0.9)
+				mkPart(under, "Log", CYL, Vector3.new(rn(7, 13), r * 2, r * 2),
+					CFrame.new(pos + Vector3.new(0, r * 0.7, 0)) * CFrame.Angles(0, rn(0, 6.28), 0),
+					shade(rgb(70, 54, 42), 0.03), WOOD, {CanCollide = true, CanQuery = true})
+			end
+			if made % 12 == 0 then task.wait() end
+		end
+	end
+	print("[Forest] деревьев: " .. placed .. ", подлесок: " .. made)
+end)
+
+----------------------------------------------------------------
+-- ДЫРКИ ОТ ПУЛЬ
+----------------------------------------------------------------
+local function addHole(tree, data, pos, normal)
+	if data.falling or data.holes >= 40 then return end
+	data.holes += 1
+	local folder = tree:FindFirstChild("Holes")
+	if not folder then
+		folder = Instance.new("Folder")
+		folder.Name = "Holes"
+		folder.Parent = tree
+	end
+	local d = rn(0.16, 0.26)
+	mkPart(folder, "Hole", CYL, Vector3.new(0.05, d, d),
+		CFrame.lookAt(pos + normal * 0.012, pos + normal) * CFrame.Angles(0, math.rad(90), 0),
+		rgb(14, 9, 7), Enum.Material.Slate, {CastShadow = false})
+	local right = normal:Cross(Vector3.yAxis)
+	if right.Magnitude < 0.1 then right = Vector3.xAxis end
+	right = right.Unit
+	local up = right:Cross(normal).Unit
+	for k = 1, 3 do
+		local a = rn(0, 6.283)
+		local p = pos + (right * math.cos(a) + up * math.sin(a)) * d * rn(0.55, 0.9) + normal * 0.02
+		local b = rn(0, 6.283)
+		local tangent = right * math.cos(b) + up * math.sin(b)
+		mkPart(folder, "HoleChip", BLOCK, Vector3.new(rn(0.02, 0.04), rn(0.03, 0.05), rn(0.09, 0.2)),
+			CFrame.lookAt(p, p + tangent, normal), rgb(176, 138, 96), WOOD, {CastShadow = false})
+	end
+end
+
+----------------------------------------------------------------
+-- ПАДЕНИЕ ДЕРЕВА
+----------------------------------------------------------------
+local function breakTree(tree, dir)
+	local data = trees[tree]
+	if not data then return end
+	data.falling = true
+	tree:SetAttribute("Broken", true)
+
+	local fall = Vector3.new(dir.X, 0, dir.Z)
+	if fall.Magnitude < 0.05 then
+		local a = rn(0, 6.283)
+		fall = Vector3.new(math.cos(a), 0, math.sin(a))
+	end
+	fall = fall.Unit
+	local cut, stump, seg2 = data.cut, data.stump, data.seg2
+
+	fx:FireAllClients("break", tree, cut, fall)
+	task.wait(0.5)
+	if not tree.Parent then return end
+
+	local parts = {}
+	for _, d in ipairs(tree:GetDescendants()) do
+		if d:IsA("BasePart") and d ~= stump and d.Name ~= "TrunkRoot" and d.Position.Y > cut.Y - 0.3 then
+			table.insert(parts, d)
+		end
+	end
+
+	-- Рваный пень
+	mkPart(tree, "StumpCap", CYL, Vector3.new(0.15, data.cutRad * 1.9, data.cutRad * 1.9),
+		CFrame.new(cut + Vector3.new(0, 0.02, 0)) * CFrame.Angles(0, 0, math.rad(90)),
+		rgb(206, 172, 128), WOOD, {CanQuery = true})
+	for i = 1, 8 do
+		local a = i / 8 * 6.283 + rn(-0.3, 0.3)
+		local off = Vector3.new(math.cos(a), 0, math.sin(a)) * data.cutRad * rn(0.45, 0.85)
+		local h = rn(0.4, 2.2)
+		mkPart(tree, "Splinter", BLOCK, Vector3.new(rn(0.18, 0.4), h, rn(0.18, 0.4)),
+			CFrame.new(cut + off + Vector3.new(0, h / 2, 0)) * CFrame.Angles(rn(-0.25, 0.25), a, rn(-0.25, 0.25)),
+			shade(rgb(190, 150, 104), 0.05), WOOD, {CanQuery = true})
+	end
+
+	for _, p in ipairs(parts) do
+		if p ~= seg2 then
+			local w = Instance.new("WeldConstraint")
+			w.Part0 = seg2
+			w.Part1 = p
+			w.Parent = seg2
+		end
+	end
+	for _, p in ipairs(parts) do
+		if p.Name:sub(1, 5) == "Trunk" then
+			p.CanCollide = true
+			p.CustomPhysicalProperties = PhysicalProperties.new(0.6, 0.6, 0.05)
+		else
+			p.Massless = true
+		end
+		p.Anchored = false
+	end
+
+	local nc = Instance.new("NoCollisionConstraint")
+	nc.Part0, nc.Part1, nc.Parent = stump, seg2, seg2
+
+	local axis = fall:Cross(Vector3.yAxis).Unit
+	local cfA = CFrame.fromMatrix(cut, axis, Vector3.yAxis)
+	local a0, a1 = Instance.new("Attachment"), Instance.new("Attachment")
+	a0.Parent, a1.Parent = stump, seg2
+	a0.WorldCFrame, a1.WorldCFrame = cfA, cfA
+	local hinge = Instance.new("HingeConstraint")
+	hinge.Attachment0, hinge.Attachment1 = a0, a1
+	hinge.Parent = seg2
+
+	pcall(function() seg2:SetNetworkOwner(nil) end)
+	local mass = seg2.AssemblyMass
+	seg2:ApplyImpulseAtPosition(fall * mass * 3, data.top)
+
+	local snapped, landed, calm, age = false, false, 0, 0
+	local conn
+	conn = RunService.Heartbeat:Connect(function(dt)
+		age += dt
+		if not seg2.Parent then conn:Disconnect() return end
+		local tilt = math.deg(math.acos(math.clamp(seg2.CFrame.RightVector.Y, -1, 1)))
+		if not snapped and tilt > 25 then
+			snapped = true
+			hinge:Destroy(); a0:Destroy(); a1:Destroy()
+			seg2:ApplyImpulseAtPosition(-fall * seg2.AssemblyMass * 1.2, cut)
+			fx:FireAllClients("snap", tree, cut, fall)
+		end
+		if snapped and not landed and tilt > 72 then
+			landed = true
+			fx:FireAllClients("land", tree, data.topPart.Position, fall)
+		end
+		if landed then
+			if seg2.AssemblyLinearVelocity.Magnitude < 1.2 and seg2.AssemblyAngularVelocity.Magnitude < 0.3 then
+				calm += dt
+			else
+				calm = 0
+			end
+		end
+		if calm >= CFG.SettleTime or age > 25 then
+			conn:Disconnect()
+			for _, p in ipairs(parts) do
+				if p.Parent then p.Anchored = true end
+			end
+			data.falling = false
+			tree:SetAttribute("Fallen", true)
+		end
+	end)
+end
+
+----------------------------------------------------------------
+-- ПОПАДАНИЯ
+----------------------------------------------------------------
+hitEvent.Event:Connect(function(tree, part, pos, normal, dir)
+	local data = trees[tree]
+	if not data then return end
+	if tree:GetAttribute("Broken") then
+		addHole(tree, data, pos, normal)
+		fx:FireAllClients("hit", tree, pos, normal, CFG.TreeHP)
+		return
+	end
+	addHole(tree, data, pos, normal)
+	local hp = tree:GetAttribute("HP") - 1
+	tree:SetAttribute("HP", hp)
+	fx:FireAllClients("hit", tree, pos, normal, CFG.TreeHP - hp)
+	if hp <= 0 then task.spawn(breakTree, tree, dir) end
+end)

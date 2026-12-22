@@ -1,0 +1,308 @@
+﻿-- ForestClient (LocalScript) | Место: StarterPlayer > StarterPlayerScripts
+-- Эффекты попаданий, качание, падение, атмосфера леса
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Debris = game:GetService("Debris")
+local SoundService = game:GetService("SoundService")
+
+local player = Players.LocalPlayer
+local camera = workspace.CurrentCamera
+local fxRemote = ReplicatedStorage:WaitForChild("ForestRemotes"):WaitForChild("TreeFx")
+
+-- ID звуков (rbxassetid://число). Пусто = без звука. Вставь свои из Creator Store.
+local SOUNDS = {Wind = "", Birds = "", Crickets = "", Hit = "", Crack = "", Fall = ""}
+
+local rng = Random.new()
+local function rn(a, b) return rng:NextNumber(a, b) end
+local function rgb(r, g, b) return Color3.fromRGB(r, g, b) end
+
+local fxFolder = Instance.new("Folder")
+fxFolder.Name = "ForestFx"
+fxFolder.Parent = workspace
+
+----------------------------------------------------------------
+-- ЗВУКИ
+----------------------------------------------------------------
+local function loopSound(id, vol)
+	if id == "" then return end
+	local s = Instance.new("Sound")
+	s.SoundId = id; s.Volume = vol; s.Looped = true
+	s.Parent = SoundService
+	s:Play()
+end
+loopSound(SOUNDS.Wind, 0.35)
+loopSound(SOUNDS.Birds, 0.25)
+loopSound(SOUNDS.Crickets, 0.15)
+
+local function playAt(id, pos, vol)
+	if id == "" then return end
+	local p = Instance.new("Part")
+	p.Anchored, p.CanCollide, p.CanQuery, p.CanTouch, p.Transparency = true, false, false, false, 1
+	p.Size = Vector3.one
+	p.Position = pos
+	p.Parent = fxFolder
+	local s = Instance.new("Sound")
+	s.SoundId = id; s.Volume = vol or 1; s.RollOffMaxDistance = 200
+	s.PlaybackSpeed = rn(0.92, 1.08)
+	s.Parent = p
+	s:Play()
+	Debris:AddItem(p, 6)
+end
+
+----------------------------------------------------------------
+-- ЛИСТЬЯ
+----------------------------------------------------------------
+local leaves = {}
+local MAX_LEAVES = 120
+local leafParams = RaycastParams.new()
+leafParams.FilterType = Enum.RaycastFilterType.Exclude
+
+local function spawnLeaf(pos, color, size, groundY)
+	if #leaves >= MAX_LEAVES then return end
+	local p = Instance.new("Part")
+	p.Anchored, p.CanCollide, p.CanQuery, p.CanTouch, p.CastShadow = true, false, false, false, false
+	p.Size = size
+	p.Color = color
+	p.Material = Enum.Material.SmoothPlastic
+	p.CFrame = CFrame.new(pos) * CFrame.Angles(rn(0, 6.28), rn(0, 6.28), rn(0, 6.28))
+	p.Parent = fxFolder
+	table.insert(leaves, {
+		p = p, pos = pos, v = Vector3.new(rn(-1, 1), -rn(0.6, 1.5), rn(-1, 1)),
+		ph = rn(0, 6.28), spin = Vector3.new(rn(-3, 3), rn(-3, 3), rn(-3, 3)),
+		g = groundY, t = 0, landed = false, rot = rn(0, 6.28),
+	})
+end
+
+RunService.Heartbeat:Connect(function(dt)
+	for i = #leaves, 1, -1 do
+		local l = leaves[i]
+		l.t += dt
+		if l.landed then
+			if l.t > l.land + 8 then
+				l.p:Destroy()
+				table.remove(leaves, i)
+			end
+		else
+			l.v = l.v:Lerp(Vector3.new(0, -1.6, 0), math.min(1, dt * 1.5))
+			local sway = Vector3.new(math.sin(l.t * 2 + l.ph), 0, math.cos(l.t * 1.7 + l.ph)) * 0.8
+			l.pos += (l.v + sway) * dt
+			if l.pos.Y <= l.g + 0.05 then
+				l.landed, l.land = true, l.t
+				l.p.CFrame = CFrame.new(l.pos.X, l.g + 0.03, l.pos.Z) * CFrame.Angles(0, l.rot, 0)
+			else
+				l.p.CFrame = CFrame.new(l.pos) * CFrame.Angles(l.t * l.spin.X, l.t * l.spin.Y, l.t * l.spin.Z)
+			end
+		end
+	end
+end)
+
+local function leafBurst(tree, count, centerOverride)
+	local top = centerOverride or tree:GetAttribute("TopPos")
+	local col = tree:GetAttribute("LeafColor") or rgb(70, 120, 50)
+	local size = tree:GetAttribute("LeafSize") or Vector3.new(0.35, 0.02, 0.25)
+	local base = tree:GetAttribute("BasePos") or Vector3.zero
+	if not top then return end
+	for i = 1, count do
+		local c = Color3.new(
+			math.clamp(col.R + rn(-0.06, 0.06), 0, 1), math.clamp(col.G + rn(-0.06, 0.06), 0, 1), math.clamp(col.B + rn(-0.06, 0.06), 0, 1))
+		spawnLeaf(top + Vector3.new(rn(-5, 5), rn(-6, 1), rn(-5, 5)), c, size, base.Y)
+	end
+end
+
+----------------------------------------------------------------
+-- ЩЕПКИ, ПЫЛЬ, ТРЯСКА КАМЕРЫ
+----------------------------------------------------------------
+local function chips(pos, normal, n, color, smin, smax)
+	for i = 1, n do
+		local p = Instance.new("Part")
+		p.Size = Vector3.new(rn(0.05, 0.14), rn(0.04, 0.1), rn(0.08, 0.24))
+		p.Color = color
+		p.Material = Enum.Material.Wood
+		p.CanQuery, p.CanTouch = false, false
+		p.CFrame = CFrame.new(pos + normal * 0.1) * CFrame.Angles(rn(0, 6.28), rn(0, 6.28), rn(0, 6.28))
+		p.Parent = fxFolder
+		local dir = (normal + Vector3.new(rn(-0.6, 0.6), rn(0, 0.8), rn(-0.6, 0.6))).Unit
+		p.AssemblyLinearVelocity = dir * rn(smin, smax)
+		p.AssemblyAngularVelocity = Vector3.new(rn(-20, 20), rn(-20, 20), rn(-20, 20))
+		Debris:AddItem(p, 2.5)
+	end
+end
+
+local function puff(pos, size, count, color)
+	local p = Instance.new("Part")
+	p.Anchored, p.CanCollide, p.CanQuery, p.CanTouch, p.Transparency = true, false, false, false, 1
+	p.Size = Vector3.one
+	p.Position = pos
+	p.Parent = fxFolder
+	local e = Instance.new("ParticleEmitter")
+	e.Texture = "rbxasset://textures/particles/smoke_main.dds"
+	e.Color = ColorSequence.new(color or rgb(150, 130, 105))
+	e.Size = NumberSequence.new({NumberSequenceKeypoint.new(0, size * 0.4), NumberSequenceKeypoint.new(1, size * 1.6)})
+	e.Transparency = NumberSequence.new({NumberSequenceKeypoint.new(0, 0.55), NumberSequenceKeypoint.new(1, 1)})
+	e.Lifetime = NumberRange.new(0.6, 1.4)
+	e.Speed = NumberRange.new(1.5, 4)
+	e.SpreadAngle = Vector2.new(180, 180)
+	e.Rate = 0
+	e.Parent = p
+	e:Emit(count)
+	Debris:AddItem(p, 3)
+end
+
+local shakeAmp = 0
+local function shake(pos, amp)
+	local d = (camera.CFrame.Position - pos).Magnitude
+	local k = math.clamp(1 - d / 90, 0, 1)
+	if k > 0 then shakeAmp = math.max(shakeAmp, amp * k) end
+end
+RunService:BindToRenderStep("ForestShake", Enum.RenderPriority.Camera.Value + 1, function(dt)
+	if shakeAmp > 0.0005 then
+		local a = shakeAmp
+		camera.CFrame = camera.CFrame * CFrame.Angles(rn(-a, a), rn(-a, a), rn(-a, a) * 0.5)
+		shakeAmp *= math.exp(-dt * 5)
+	end
+end)
+
+----------------------------------------------------------------
+-- ЛЁГКОЕ КАЧАНИЕ ДЕРЕВА ПРИ ПОПАДАНИИ
+----------------------------------------------------------------
+local sway = {}
+local function restore(tree, s)
+	if tree.Parent then pcall(function() tree:PivotTo(s.orig) end) end
+	sway[tree] = nil
+end
+
+local function addSway(tree, hitDir)
+	local base = tree:GetAttribute("BasePos")
+	if not base then return end
+	local axis = hitDir:Cross(Vector3.yAxis)
+	if axis.Magnitude < 0.01 then axis = Vector3.xAxis end
+	axis = axis.Unit
+	local s = sway[tree]
+	if not s then
+		sway[tree] = {orig = tree:GetPivot(), base = base, t0 = os.clock(), amp = math.rad(0.35), axis = axis}
+	else
+		s.t0 = os.clock()
+		s.amp = math.min(math.rad(0.9), s.amp * 0.5 + math.rad(0.3))
+		s.axis = axis
+	end
+end
+
+RunService.Heartbeat:Connect(function()
+	for tree, s in pairs(sway) do
+		local t = os.clock() - s.t0
+		if not tree.Parent or tree:GetAttribute("Broken") or t > 2.2 then
+			restore(tree, s)
+		else
+			local ang = s.amp * math.exp(-2.6 * t) * math.sin(t * 11)
+			tree:PivotTo(CFrame.new(s.base) * CFrame.fromAxisAngle(s.axis, ang) * CFrame.new(-s.base) * s.orig)
+		end
+	end
+end)
+
+----------------------------------------------------------------
+-- СОБЫТИЯ ОТ СЕРВЕРА
+----------------------------------------------------------------
+fxRemote.OnClientEvent:Connect(function(kind, tree, pos, a, b)
+	if not tree or not tree.Parent then return end
+	local bark = tree:GetAttribute("BarkColor") or rgb(90, 70, 50)
+	if kind == "hit" then
+		local normal = a
+		chips(pos, normal, 5, bark, 6, 14)
+		puff(pos + normal * 0.1, 0.6, 3)
+		addSway(tree, Vector3.new(-normal.X, 0, -normal.Z))
+		leafBurst(tree, 2 + math.floor((b or 0) / 4))
+		playAt(SOUNDS.Hit, pos, 0.8)
+	elseif kind == "break" then
+		chips(pos, Vector3.yAxis, 16, bark, 6, 16)
+		puff(pos, 1.5, 8)
+		leafBurst(tree, 14)
+		shake(pos, 0.004)
+		playAt(SOUNDS.Crack, pos, 1)
+	elseif kind == "snap" then
+		chips(pos, -a + Vector3.yAxis * 0.5, 30, bark, 8, 20)
+		puff(pos, 2.5, 18)
+		shake(pos, 0.008)
+		playAt(SOUNDS.Crack, pos, 1)
+	elseif kind == "land" then
+		puff(pos, 5, 26, rgb(140, 125, 100))
+		leafBurst(tree, 40, pos + Vector3.new(0, 4, 0))
+		shake(pos, 0.02)
+		playAt(SOUNDS.Fall, pos, 1.2)
+	end
+end)
+
+----------------------------------------------------------------
+-- АТМОСФЕРА: пылинки, светлячки, дымка, падающая листва
+----------------------------------------------------------------
+local function volume(size)
+	local p = Instance.new("Part")
+	p.Anchored, p.CanCollide, p.CanQuery, p.CanTouch, p.CastShadow = true, false, false, false, false
+	p.Transparency = 1
+	p.Size = size
+	p.Parent = camera
+	return p
+end
+
+local function emitter(parent, props)
+	local e = Instance.new("ParticleEmitter")
+	e.Shape = Enum.ParticleEmitterShape.Box
+	e.ShapeStyle = Enum.ParticleEmitterShapeStyle.Volume
+	e.ShapeInOut = Enum.ParticleEmitterShapeInOut.InAndOut
+	for k, v in pairs(props) do e[k] = v end
+	e.Parent = parent
+	return e
+end
+
+local motes = volume(Vector3.new(70, 30, 70))
+emitter(motes, {
+	Texture = "rbxasset://textures/particles/sparkles_main.dds",
+	Color = ColorSequence.new(rgb(255, 238, 200)), LightEmission = 0.6,
+	Size = NumberSequence.new(0.12), Lifetime = NumberRange.new(6, 9),
+	Speed = NumberRange.new(0.1, 0.4), Rate = 22, Acceleration = Vector3.new(0.15, 0.02, 0.05),
+	Transparency = NumberSequence.new({NumberSequenceKeypoint.new(0, 1), NumberSequenceKeypoint.new(0.2, 0.5),
+		NumberSequenceKeypoint.new(0.8, 0.5), NumberSequenceKeypoint.new(1, 1)}),
+})
+
+local flies = volume(Vector3.new(60, 6, 60))
+emitter(flies, {
+	Texture = "rbxasset://textures/particles/sparkles_main.dds",
+	Color = ColorSequence.new(rgb(190, 255, 120)), LightEmission = 1,
+	Size = NumberSequence.new({NumberSequenceKeypoint.new(0, 0.2), NumberSequenceKeypoint.new(0.5, 0.45), NumberSequenceKeypoint.new(1, 0.2)}),
+	Lifetime = NumberRange.new(6, 10), Speed = NumberRange.new(0.4, 1.2), Rate = 3,
+	Transparency = NumberSequence.new({NumberSequenceKeypoint.new(0, 1), NumberSequenceKeypoint.new(0.3, 0.2),
+		NumberSequenceKeypoint.new(0.7, 0.2), NumberSequenceKeypoint.new(1, 1)}),
+})
+
+local mist = volume(Vector3.new(90, 2, 90))
+emitter(mist, {
+	Texture = "rbxasset://textures/particles/smoke_main.dds",
+	Color = ColorSequence.new(rgb(210, 220, 215)),
+	Size = NumberSequence.new(22), Lifetime = NumberRange.new(10, 14),
+	Speed = NumberRange.new(0.3, 0.8), Rate = 1.2,
+	Transparency = NumberSequence.new({NumberSequenceKeypoint.new(0, 1), NumberSequenceKeypoint.new(0.3, 0.93),
+		NumberSequenceKeypoint.new(1, 1)}),
+})
+
+local groundY, nextGround, nextLeaf = 0, 0, 0
+local ambientColors = {rgb(86, 130, 52), rgb(110, 150, 56), rgb(150, 160, 60), rgb(176, 140, 50)}
+
+RunService.RenderStepped:Connect(function()
+	local cpos = camera.CFrame.Position
+	local now = os.clock()
+	if now > nextGround then
+		nextGround = now + 0.5
+		leafParams.FilterDescendantsInstances = {player.Character, camera, fxFolder}
+		local r = workspace:Raycast(cpos, Vector3.new(0, -300, 0), leafParams)
+		if r then groundY = r.Position.Y end
+	end
+	motes.CFrame = CFrame.new(cpos)
+	flies.CFrame = CFrame.new(cpos.X, groundY + 2.5, cpos.Z)
+	mist.CFrame = CFrame.new(cpos.X, groundY + 1.5, cpos.Z)
+
+	if now > nextLeaf then
+		nextLeaf = now + rn(0.4, 0.9)
+		local c = ambientColors[rng:NextInteger(1, #ambientColors)]
+		spawnLeaf(cpos + Vector3.new(rn(-30, 30), rn(14, 24), rn(-30, 30)), c, Vector3.new(0.3, 0.02, 0.22), groundY)
+	end
+end)
