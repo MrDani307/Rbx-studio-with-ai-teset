@@ -1,4 +1,4 @@
-﻿-- ForestServer v4 (Script) | Место: ServerScriptService
+﻿-- ForestServer v3 (Script) | Место: ServerScriptService
 -- Лес из готовых моделей в ServerStorage > TreeModels (+ необязательно ServerStorage > Undergrowth)
 local ServerStorage = game:GetService("ServerStorage")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -465,6 +465,31 @@ local function enqueue(data, job)
 	end)
 end
 
+-- Если меш ствола не поддаётся CSG, подменяем его цилиндром из Part (он режется всегда)
+local function makePartTrunk(data)
+	local old = data.root
+	if data.partTrunk or not old or not old.Parent then return false end
+	local sz = old.Size
+	if math.max(sz.X, sz.Z) > sz.Y * 0.4 then return false end
+	local w = math.max(math.min(sz.X, sz.Z) * 0.8, 0.5)
+	local p = Instance.new("Part")
+	p.Shape = Enum.PartType.Cylinder
+	p.Size = Vector3.new(sz.Y, w, w)
+	p.CFrame = old.CFrame * CFrame.Angles(0, 0, math.rad(90))
+	p.Material = Enum.Material.Wood
+	local c = old.Color
+	p.Color = (c.R > 0.9 and c.G > 0.9 and c.B > 0.9) and rgb(105, 76, 52) or c
+	p.Name = old.Name
+	p.Anchored, p.CanQuery, p.CanCollide, p.CanTouch = true, true, true, false
+	p.Parent = old.Parent
+	data.retired = data.retired or setmetatable({}, {__mode = "k"})
+	data.retired[old] = true
+	old:Destroy()
+	data.root = p
+	data.partTrunk = true
+	return true
+end
+
 local function addHole(tree, data, pos, normal, real)
 	if data.falling then return end
 	data.holes += 1
@@ -526,10 +551,11 @@ local function breakTree(tree, dir, hitPos, hitNormal)
 		pivotPoint = base + Vector3.new(0, 0.3, 0)
 	end
 
-	local pivotPart = mkPart(stumps, "FallPivot", BLOCK, Vector3.one, CFrame.new(pivotPoint),
-		rgb(0, 0, 0), Enum.Material.SmoothPlastic, {Transparency = 1})
-	local baseLocal = root.CFrame:PointToObjectSpace(pivotPoint)
-	local topLocal = root.CFrame:PointToObjectSpace(data.top)
+	local origCF = root.CFrame
+	local topLocal = origCF:PointToObjectSpace(data.top)
+	local fallAxis = Vector3.yAxis:Cross(fall).Unit
+	local pivotCF = CFrame.new(pivotPoint)
+	local collide = {}
 
 	for _, p in ipairs(parts) do
 		if p ~= root then
@@ -540,60 +566,46 @@ local function breakTree(tree, dir, hitPos, hitNormal)
 		end
 	end
 	for _, p in ipairs(parts) do
-		if p.CanQuery and p.CanCollide then
-			p.CustomPhysicalProperties = PhysicalProperties.new(0.5, 0.6, 0.05)
-		else
+		collide[p] = p.CanCollide
+		p.CanCollide = false
+		p.CanTouch = false
+		if p ~= root then
+			p.Anchored = false
 			p.Massless = true
 		end
-		p.Anchored = false
 	end
-	for r in pairs(lowerSet) do
-		local nc = Instance.new("NoCollisionConstraint")
-		nc.Part0, nc.Part1, nc.Parent = root, r, root
-	end
+	root.Anchored = true
 
-	local axis = fall:Cross(Vector3.yAxis).Unit
-	local cfA = CFrame.fromMatrix(pivotPoint, axis, Vector3.yAxis)
-	local a0, a1 = Instance.new("Attachment"), Instance.new("Attachment")
-	a0.Parent, a1.Parent = pivotPart, root
-	a0.WorldCFrame, a1.WorldCFrame = cfA, cfA
-	local hinge = Instance.new("HingeConstraint")
-	hinge.Attachment0, hinge.Attachment1 = a0, a1
-	hinge.Parent = root
-
-	pcall(function() root:SetNetworkOwner(nil) end)
-	root:ApplyImpulseAtPosition(fall * root.AssemblyMass * 3, data.top)
-
-	local snapped, landed, calm, age = false, false, 0, 0
+	local T, maxAngle, bounce = 2.4, math.rad(88), 0.6
+	local t, snapped, landed = 0, false, false
 	local conn
 	conn = RunService.Heartbeat:Connect(function(dt)
-		age += dt
+		t += dt
 		if not root.Parent then conn:Disconnect() return end
-		local b = root.CFrame:PointToWorldSpace(baseLocal)
-		local t = root.CFrame:PointToWorldSpace(topLocal)
-		local v = (t - b)
-		local tilt = v.Magnitude > 0.01 and math.deg(math.acos(math.clamp(v.Unit.Y, -1, 1))) or 0
-		if not snapped and tilt > 12 then
+		local ang
+		if t < T then
+			ang = maxAngle * (t / T) ^ 2.2
+		else
+			local u = math.min((t - T) / bounce, 1)
+			ang = maxAngle - math.rad(4) * math.sin(math.pi * u) * (1 - u)
+		end
+		root.CFrame = pivotCF * CFrame.fromAxisAngle(fallAxis, ang) * pivotCF:Inverse() * origCF
+		local deg = math.deg(ang)
+		if not snapped and deg > 6 then
 			snapped = true
-			hinge:Destroy(); a0:Destroy(); a1:Destroy()
-			root:ApplyImpulseAtPosition(-fall * root.AssemblyMass * 1.2, b)
 			if not split then fx:FireAllClients("snap", tree, base + Vector3.new(0, 1.5, 0), fall) end
 		end
-		if snapped and not landed and tilt > 72 then
+		if not landed and deg > 72 then
 			landed = true
-			fx:FireAllClients("land", tree, t, fall)
+			fx:FireAllClients("land", tree, root.CFrame:PointToWorldSpace(topLocal), fall)
 		end
-		if landed then
-			if root.AssemblyLinearVelocity.Magnitude < 1.2 and root.AssemblyAngularVelocity.Magnitude < 0.3 then
-				calm += dt
-			else
-				calm = 0
-			end
-		end
-		if calm >= CFG.SettleTime or age > 25 then
+		if t >= T + bounce then
 			conn:Disconnect()
 			for _, p in ipairs(parts) do
-				if p.Parent then p.Anchored = true end
+				if p.Parent then
+					p.Anchored = true
+					p.CanCollide = collide[p]
+				end
 			end
 			data.falling = false
 			tree:SetAttribute("Fallen", true)
@@ -666,6 +678,9 @@ local function onTreeHit(tree, part, pos, normal, dir)
 	if CFG.RealHoles and isRoot and not data.csgFail then
 		enqueue(data, function()
 			local res, err = carve(data, pos, normal, stage)
+			if not res and makePartTrunk(data) then
+				res, err = carve(data, pos, normal, stage)
+			end
 			if res then
 				addHole(tree, data, pos, normal, true)
 			else
